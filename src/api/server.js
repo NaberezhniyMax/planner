@@ -1,0 +1,208 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { InputFile } from 'grammy';
+import Fastify from 'fastify';
+import { DateTime, IANAZone } from 'luxon';
+import { z } from 'zod';
+import { parse } from '../core/parser.js';
+import { exportJson, importJson, buildIcs } from '../core/export.js';
+
+export function verifyInitData(initData, token, now = Date.now()) {
+  const p = new URLSearchParams(initData);
+  const hash = Buffer.from(p.get('hash') ?? '', 'hex');
+  p.delete('hash');
+  const check = [...p].map(([k, v]) => `${k}=${v}`).sort().join('\n');
+  const secret = createHmac('sha256', 'WebAppData').update(token).digest();
+  const sign = createHmac('sha256', secret).update(check).digest();
+  if (hash.length !== 32 || !timingSafeEqual(hash, sign)) return null;
+  if (!(now - Number(p.get('auth_date')) * 1000 < 86400000)) return null;
+  try { return JSON.parse(p.get('user')).id || null; } catch { return null; }
+}
+
+const id = z.coerce.number().int().positive();
+const version = z.number().int();
+const Patch = z.object({
+  version, title: z.string().trim().min(1).max(1000).optional(), note: z.string().max(2000).optional(),
+  priority: z.number().int().min(1).max(10).optional(), due: z.string().max(100).optional(),
+  dueAt: z.number().int().positive().nullable().optional(), hasTime: z.boolean().optional(),
+});
+const New = Patch.omit({ version: true, due: true }).required({ title: true });
+const Settings = z.object({
+  tz: z.string().refine((v) => IANAZone.isValidZone(v)).optional(),
+  priority: z.number().int().min(1).max(10).optional(),
+  endOfDay: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  sort: z.enum(['date', 'priority']).optional(), compact: z.boolean().optional(), ai: z.boolean().optional(), deleteMsgs: z.boolean().optional(),
+  quiet: z.string().regex(/^\d\d-\d\d$/).nullable().optional(),
+  digest: z.string().regex(/^\d\d:\d\d$/).nullable().optional(),
+}).strict();
+const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+
+export function createServer({ store, chat, token, allowed = [], webappUrl = '' }) {
+  const app = Fastify({ bodyLimit: 16384 });
+
+  for (const [url, [file, type]] of Object.entries(FILES)) {
+    const body = readFileSync(new URL(`../../webapp/${file}`, import.meta.url));
+    app.get(url, (req, reply) => reply.type(`${type}; charset=utf-8`).send(body));
+  }
+
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.url.startsWith('/api/')) return;
+    const uid = verifyInitData((req.headers.authorization ?? '').replace(/^tma /, ''), token, store.now());
+    if (!uid || (allowed.length && !allowed.includes(uid))) return reply.code(401).send({ error: 'Нет доступа' });
+    req.uid = uid;
+    store.user(uid);
+  });
+  app.setErrorHandler((e, req, reply) => {
+    if (e instanceof z.ZodError) return reply.code(400).send({ error: 'Неверный запрос' });
+    if (!e.statusCode) console.error('api:', e.message);
+    reply.code(e.statusCode ?? 500).send({ error: e.statusCode ? e.message : 'Ошибка сервера' });
+  });
+
+  const fail = (code, message) => { throw Object.assign(new Error(message), { statusCode: code }); };
+  const sync = (uid) => chat.sync(uid).catch((e) => console.error('sync:', e.message));
+  const parseFor = (uid, text) => { const u = store.user(uid); return parse(text, store.now(), u.tz, u.settings); };
+  const dto = (t) => ({ id: t.id, title: t.title, note: t.note, priority: t.priority, dueAt: t.due_at, hasTime: !!t.has_time,
+    repeat: t.repeat, version: t.version, doneAt: t.done_at,
+    reminders: store.reminders(t.id).map((r) => ({ at: r.fire_at, offset: r.offset_min })) });
+  const dueFields = (dueAt, hasTime) => ({ due_at: dueAt, has_time: +!!(dueAt && hasTime), ...(!dueAt && { repeat: null }) });
+  // проверка и запись идут без await между ними, поэтому атомарны
+  const current = (req, ver) => {
+    const t = store.get(req.uid, id.parse(req.params.id));
+    if (t?.status !== 'active') fail(404, 'Задача не найдена');
+    if (t.version !== ver) fail(409, 'Задача уже изменена');
+    return t;
+  };
+
+  app.get('/api/tasks', (req) => {
+    const view = z.enum(['today', 'week', 'all']).catch('all').parse(req.query.view);
+    const u = store.user(req.uid);
+    const day = DateTime.fromMillis(store.now(), { zone: u.tz }).startOf('day');
+    const end = view === 'all' ? null : day.plus({ days: view === 'today' ? 1 : 7 }).toMillis();
+    const tasks = store.active(req.uid).filter((t) => !end || (t.due_at && t.due_at < end))
+      .sort((a, b) => (a.due_at ?? Infinity) - (b.due_at ?? Infinity) || b.priority - a.priority);
+    // те же номера /N, что и в чате
+    const num = (t) => store.db.prepare('SELECT num FROM render_map WHERE user_id=? AND task_id=?').get(req.uid, t.id)?.num;
+    return { tz: u.tz, tasks: tasks.map((t) => ({ ...dto(t), num: num(t) })) };
+  });
+  app.post('/api/parse', (req) => parseFor(req.uid, z.object({ text: z.string().max(1000) }).parse(req.body).text));
+  app.post('/api/tasks', async (req) => {
+    let p;
+    let note = '';
+    if (typeof req.body?.text === 'string') {
+      p = parseFor(req.uid, z.string().max(1000).parse(req.body.text));
+      if (!p.title || p.error) fail(400, 'Проверьте дату и текст');
+    } else {
+      const b = New.parse(req.body);
+      p = { title: b.title, priority: b.priority, dueAt: b.dueAt ?? null, hasTime: !!(b.dueAt && b.hasTime), repeat: null };
+      note = b.note ?? '';
+    }
+    const taskId = store.create(req.uid, p);
+    if (note) store.update(req.uid, [taskId], { note });
+    store.snapshot(req.uid, [taskId], true);
+    await sync(req.uid);
+    return dto(store.get(req.uid, taskId));
+  });
+  app.patch('/api/tasks/:id', async (req) => {
+    const { version: ver, due, dueAt, hasTime, ...patch } = Patch.parse(req.body);
+    const t = current(req, ver);
+    if (dueAt !== undefined) Object.assign(patch, dueFields(dueAt, hasTime));
+    if (due !== undefined) {
+      if (!due.trim()) Object.assign(patch, { due_at: null, has_time: 0, repeat: null });
+      else {
+        const p = parseFor(req.uid, `x ${due}`);
+        if (!p.dueAt || p.error || p.title !== 'x') fail(400, 'Не понял срок');
+        Object.assign(patch, { due_at: p.dueAt, has_time: +p.hasTime, ...(p.repeat && { repeat: p.repeat }) });
+      }
+    }
+    if (Object.keys(patch).length) store.update(req.uid, [t.id], patch);
+    await sync(req.uid);
+    return dto(store.get(req.uid, t.id));
+  });
+  for (const [method, url, action] of [['delete', '/api/tasks/:id', 'remove'], ['post', '/api/tasks/:id/done', 'complete']]) {
+    app[method](url, async (req) => {
+      const t = current(req, z.object({ version }).parse(req.body).version);
+      const undoId = store[action](req.uid, [t.id]);
+      await sync(req.uid);
+      return { undoId };
+    });
+  }
+  app.put('/api/tasks/:id/reminders', (req) => {
+    const item = z.object({ at: z.number().int().positive(), offset: z.number().int().min(-1).max(525600).nullable() });
+    const body = z.object({ version, list: z.array(item).max(10) }).parse(req.body);
+    const t = current(req, body.version);
+    store.db.transaction(() => {
+      store.db.prepare('DELETE FROM reminders WHERE task_id=? AND sent_at IS NULL').run(t.id);
+      for (const r of body.list) if (r.at > store.now()) store.addReminder(t.id, r.at, r.offset);
+    })();
+    return dto(store.get(req.uid, t.id));
+  });
+  app.post('/api/undo', async (req) => {
+    store.undo(req.uid, z.object({ undoId: id }).parse(req.body).undoId);
+    await sync(req.uid);
+    return {};
+  });
+  app.get('/api/settings', (req) => { const u = store.user(req.uid); return { tz: u.tz, ...u.settings }; });
+  app.patch('/api/settings', async (req) => {
+    const { tz, ...settings } = Settings.parse(req.body);
+    store.setUser(req.uid, { tz, settings });
+    await sync(req.uid);
+    const u = store.user(req.uid);
+    return { tz: u.tz, ...u.settings };
+  });
+  app.get('/api/archive', (req) => ({ tasks: store.doneSince(req.uid, store.now() - 30 * store.DAY).map(dto) }));
+
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  app.post('/api/export', async (req) => {
+    const { format } = z.object({ format: z.enum(['json', 'ics']) }).parse(req.body);
+    const day = DateTime.fromMillis(store.now(), { zone: store.user(req.uid).tz }).toISODate();
+    const body = format === 'ics' ? buildIcs(store, req.uid) : exportJson(store, req.uid);
+    await chat.api.sendDocument(req.uid, new InputFile(Buffer.from(body), format === 'ics' ? 'planner.ics' : `archive_${day}.txt`),
+      { reply_markup: { inline_keyboard: [[{ text: 'Удалить из чата', callback_data: 'm:close' }]] } });
+    chat.bump(req.uid);
+    return {};
+  });
+  app.post('/api/import', { bodyLimit: 2 ** 21 }, async (req) => {
+    const added = importJson(store, req.uid, req.body);
+    await sync(req.uid);
+    return { added };
+  });
+  app.post('/api/calendar/link', async (req) => {
+    if (!webappUrl) fail(400, 'Не настроен WEBAPP_URL');
+    const token = randomBytes(32).toString('base64url');
+    store.db.prepare('INSERT OR REPLACE INTO calendar_tokens VALUES(?,?)').run(req.uid, sha(token));
+    const link = `${webappUrl.replace(/^https?:/, 'webcal:').replace(/\/$/, '')}/cal/${token}.ics`;
+    await chat.temp(req.uid, `Подписка на календарь (видна всем, у кого есть ссылка):\n<code>${link}</code>`, null, 300);
+    chat.bump(req.uid);
+    return {};
+  });
+  app.delete('/api/calendar/link', (req) => {
+    store.db.prepare('DELETE FROM calendar_tokens WHERE user_id=?').run(req.uid);
+    return {};
+  });
+  app.get('/cal/:file', (req, reply) => {
+    const token = req.params.file.replace(/\.ics$/, '');
+    const uid = store.db.prepare('SELECT user_id FROM calendar_tokens WHERE token_hash=?').get(sha(token))?.user_id;
+    if (!uid || (allowed.length && !allowed.includes(uid))) return reply.code(404).send();
+    return reply.type('text/calendar; charset=utf-8').send(buildIcs(store, uid));
+  });
+
+  // SSE: раз в 2 с сверяем отпечаток задач, так видны и изменения из чата
+  const streams = new Set();
+  app.get('/api/events', (req, reply) => {
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
+    const stamp = () => JSON.stringify(store.db.prepare('SELECT COUNT(*) c, SUM(version) v, MAX(updated_at) u FROM tasks WHERE user_id=?').get(req.uid));
+    let last = stamp();
+    res.write(': ok\n\n');
+    const timer = setInterval(() => {
+      const next = stamp();
+      res.write(next === last ? ': ping\n\n' : 'data: changed\n\n');
+      last = next;
+    }, 2000);
+    streams.add(res);
+    res.on('close', () => { clearInterval(timer); streams.delete(res); });
+  });
+  app.addHook('preClose', async () => { for (const s of streams) s.end(); });
+  return app;
+}

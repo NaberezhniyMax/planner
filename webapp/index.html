@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#E9EDEE">
+<title>Планировщик</title>
+<script>
+(function(){
+  try{
+    var pref = localStorage.getItem('planner-theme') || 'auto';
+    var dark = pref === 'dark' || (pref === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  }catch(e){ document.documentElement.dataset.theme = 'light'; }
+})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+
+<div class="app" id="app">
+
+  <header class="appbar">
+    <button class="appbar-back" id="backBtn" aria-label="Назад" hidden>←</button>
+    <div class="appbar-title">
+      <h1 id="viewTitle">Задачи</h1>
+      <span class="count" id="viewCount"></span>
+    </div>
+  </header>
+
+  <main class="content" id="content">
+
+    <!-- ── СПИСОК ───────────────────────────── -->
+    <section class="view" data-view="list">
+      <div class="composer-wrap">
+        <div class="composer">
+          <div class="composer-row">
+            <button class="plus" id="newTaskBtn" aria-label="Новая задача">+</button>
+            <input id="cmd" type="text" placeholder="сделать дз до пятницы"
+                   autocomplete="off" spellcheck="false" enterkeyhint="done">
+          </div>
+          <div class="gloss" id="gloss">
+            <dl class="gloss-list" id="glossList"></dl>
+            <div class="gloss-res" id="glossRes"></div>
+            <div class="gloss-warn" id="glossWarn"></div>
+          </div>
+        </div>
+      </div>
+      <div id="taskList"></div>
+    </section>
+
+    <!-- ── ЗАДАЧА ───────────────────────────── -->
+    <section class="view" data-view="task" hidden>
+      <label class="field">
+        <span class="k">название</span>
+        <input id="taskTitle" type="text" placeholder="Что сделать" autocomplete="off">
+      </label>
+
+      <p class="label">приоритет</p>
+      <div class="pgrid" id="pgrid"></div>
+
+      <p class="label">срок</p>
+      <div id="dueSlot"></div>
+
+      <p class="label">напомнить за</p>
+      <div id="remSlot"></div>
+
+      <label class="field">
+        <span class="k">заметка</span>
+        <textarea id="taskNote" placeholder="Детали, ссылки, контекст"></textarea>
+      </label>
+    </section>
+
+    <!-- ── КАЛЕНДАРЬ ────────────────────────── -->
+    <section class="view" data-view="calendar" hidden>
+      <div class="cal-head">
+        <button class="cal-prev" aria-label="Предыдущий месяц">←</button>
+        <span class="m" id="calMonth">Декабрь 2026</span>
+        <button class="cal-next" aria-label="Следующий месяц">→</button>
+      </div>
+      <div class="cal-grid" id="calGrid"></div>
+    </section>
+
+    <!-- ── АРХИВ ────────────────────────────── -->
+    <section class="view" data-view="archive" hidden>
+      <div id="archiveList"></div>
+    </section>
+
+    <!-- ── НАСТРОЙКИ ────────────────────────── -->
+    <section class="view" data-view="settings" hidden>
+      <div class="theme-block">
+        <p class="label">тема</p>
+        <div class="seg" role="radiogroup" aria-label="Тема оформления" id="themeSeg">
+          <button type="button" role="radio" aria-checked="false" data-theme-opt="light">Светлая</button>
+          <button type="button" role="radio" aria-checked="false" data-theme-opt="dark">Тёмная</button>
+          <button type="button" role="radio" aria-checked="false" data-theme-opt="auto">Система</button>
+        </div>
+      </div>
+      <ul class="settings">
+        <li><span>Часовой пояс</span><button>Europe/Kyiv</button></li>
+        <li><span>Конец дня</span><button>23:59</button></li>
+        <li><span>Приоритет по умолчанию</span><button>5</button></li>
+        <li><span>Тихие часы</span><button>23:00–08:00</button></li>
+        <li><span>Утренняя сводка</span><button>09:00</button></li>
+        <li><span>Сортировка</span><button>по сроку</button></li>
+        <li><span>Компактный список</span><button>выкл</button></li>
+        <li><span>Удалять мои сообщения</span><button>вкл</button></li>
+        <li><span>Язык</span><button>русский</button></li>
+        <li><span>ИИ-помощник</span><button>выкл</button></li>
+        <li><span>Ссылка подписки</span><button>получить</button></li>
+        <li><span>Экспорт JSON</span><button>скачать</button></li>
+      </ul>
+    </section>
+
+  </main>
+
+  <div class="mainbtn-wrap" id="mainbtnWrap" hidden>
+    <button class="mainbtn" id="mainbtn">Сохранить</button>
+  </div>
+
+  <nav class="tabbar" id="tabbar">
+    <button class="tab" data-nav="list" aria-current="page">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      <span>Список</span>
+    </button>
+    <button class="tab" data-nav="calendar">
+      <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>
+      <span>Календарь</span>
+    </button>
+    <button class="tab" data-nav="archive">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></svg>
+      <span>Архив</span>
+    </button>
+    <button class="tab" data-nav="settings">
+      <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6"/></svg>
+      <span>Настройки</span>
+    </button>
+  </nav>
+</div>
+
+<dialog class="sheet" id="sheet" aria-label="Действия с задачей">
+  <div class="sheet-body"></div>
+</dialog>
+
+<div class="toast" id="toast">
+  <span id="toastText"></span>
+  <button id="toastUndo" hidden>Отменить</button>
+</div>
+
