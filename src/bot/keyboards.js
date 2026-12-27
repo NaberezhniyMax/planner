@@ -23,10 +23,16 @@ export function actionKeyboard(store, uid, task, mode = 'main') {
     } else options = [b('Через 1 ч', 'ra:1h'), b('Вечером', 'ra:eve'), b('Завтра утром', 'ra:tom')];
     return [...rows(options, 3), [b('Свое', 'ask:rem'), b('Готово', 'rok')]];
   }
+  if (mode === 'steps') return [...stepsOf(task).map((s) => [b(`${s.done ? '☑' : '☐'} ${s.text}`.slice(0, 60), `st:${s.i}`)]), [back]];
+  if (mode === 'ai') return [[btn('Приоритет', `a:prio:${task.id}`), btn('Разбить на шаги', `a:split:${task.id}`)], [btn('Уточнить срок', `a:due:${task.id}`), back]];
   if (mode === 'prio') return [...rows(Array.from({ length: 10 }, (_, i) => b(String(i + 1), `p:${i + 1}`, i + 1 === task.priority ? 'primary' : undefined)), 5), [back]];
-  if (mode === 'edit') return [[b('Текст', 'ask:text'), b('Срок', 'ask:due'), b('Приоритет', 'prio')], [b('Заметка', 'ask:note'), b('Повтор', 'rep'), back]];
+  if (mode === 'edit') return [[b('Текст', 'ask:text'), b('Срок', 'ask:due'), b('Приоритет', 'prio')], [b('Заметка', 'ask:note'), b('Повтор', 'rep')], [...(task.due_at ? [b('В календарь', 'ics')] : []), back]];
   if (mode === 'rep') return [[b('Нет', 'rp:none'), b('День', 'rp:day'), b('Неделя', 'rp:week'), b('Месяц', 'rp:month')], [back]];
   return [[b('Выполнено', 'done', 'success')],
     [b('Перенести', 'move'), b('Напомнить', 'rem'), b('Приоритет', 'prio')],
-    [b('Изменить', 'edit'), close, b('Удалить', 'del', 'danger')]];
+    [b('Изменить', 'edit'), close, b('Удалить', 'del', 'danger')],
+    [...(stepsOf(task).length ? [b('Шаги', 'steps')] : []), b('ИИ', 'ai')]];
 }
+
+// подзадачи хранятся строками «☐ шаг» в заметке, поэтому зашифрованы вместе с ней
+export const stepsOf = (task) => (task.note || '').split('\n').flatMap((l, i) => (/^[☐☑] /.test(l) ? [{ i, done: l[0] === '☑', text: l.slice(2) }] : []));

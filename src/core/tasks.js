@@ -5,7 +5,7 @@ import { encrypt, decrypt } from '../db/crypto.js';
 
 export const DEFAULTS = {
   endOfDay: '23:59', priority: 5, reminders: [], quiet: null, digest: null,
-  sort: 'date', compact: true, deleteMsgs: true, ai: false,
+  review: '21:00', weekly: true, sort: 'date', compact: true, deleteMsgs: true, ai: false,
 };
 const DAY = 86400000;
 

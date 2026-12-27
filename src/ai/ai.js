@@ -1,51 +1,53 @@
-// ИИ с запасными провайдерами (раздел 14). Модели задаются в .env, они часто меняются.
+// ИИ: только Gemini, до пяти ключей GEMINI_API_KEY1..5 по очереди.
 import { DateTime } from 'luxon';
 import { z } from 'zod';
 
-const BASE = { groq: 'https://api.groq.com/openai/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta/openai', openrouter: 'https://openrouter.ai/api/v1' };
-const Answer = z.object({ due: z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d$/) });
+const URL_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export function createAi(env, { fetch = globalThis.fetch, now = Date.now } = {}) {
   if (env.AI_ENABLED !== 'true') return null;
-  const providers = (env.AI_PROVIDERS || 'groq,gemini,openrouter').split(',').map((s) => s.trim())
-    .map((name) => ({ name, url: BASE[name], key: env[`${name.toUpperCase()}_API_KEY`], model: env[`${name.toUpperCase()}_MODEL`], fails: 0, off: 0 }))
-    .filter((p) => p.url && p.key && p.model);
-  const timeout = Number(env.AI_TIMEOUT_MS) || 5000;
+  const keys = [1, 2, 3, 4, 5].map((n) => ({ n, key: env[`GEMINI_API_KEY${n}`]?.trim(), off: 0 })).filter((k) => k.key);
+  if (!keys.length) return null;
+  const model = env.GEMINI_MODEL || 'gemini-flash-latest';
+  const timeout = Number(env.AI_TIMEOUT_MS) || 8000;
 
-  async function ask(p, path, body, json) {
-    const res = await fetch(p.url + path, { method: 'POST', signal: AbortSignal.timeout(timeout),
-      headers: { authorization: `Bearer ${p.key}`, ...(json && { 'content-type': 'application/json' }) }, body });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json();
+  // null: ни один ключ не сработал
+  async function ask(system, parts, parse) {
+    for (const k of keys.filter((x) => x.off <= now())) {
+      try {
+        const res = await fetch(`${URL_BASE}/${model}:generateContent`, {
+          method: 'POST', signal: AbortSignal.timeout(timeout),
+          headers: { 'x-goog-api-key': k.key, 'content-type': 'application/json' },
+          body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }] }),
+        });
+        if (!res.ok) {
+          if ([401, 403, 429].includes(res.status)) k.off = now() + 300000;
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        return parse(data.candidates[0].content.parts.map((p) => p.text ?? '').join('').trim());
+      } catch (e) {
+        console.error(`ai key ${k.n}:`, e.message);
+      }
+    }
+    return null;
   }
+  const json = (schema) => (s) => schema.parse(JSON.parse(s.replace(/```(json)?/g, '')));
+  const user = (text) => [{ text }];
 
   return {
-    // null: никто не ответил, остается обычный парсер
     async due(text, tz) {
       const nowText = DateTime.fromMillis(now(), { zone: tz }).setLocale('ru').toFormat('yyyy-MM-dd HH:mm, cccc');
-      for (const p of providers.filter((x) => x.off <= now())) {
-        try {
-          const data = await ask(p, '/chat/completions', JSON.stringify({ model: p.model, messages: [
-            { role: 'system', content: `Сейчас ${nowText}. Найди срок задачи. Ответь только JSON {"due":"YYYY-MM-DD HH:MM"}.` },
-            { role: 'user', content: text }] }), true);
-          const { due } = Answer.parse(JSON.parse(data.choices[0].message.content.replace(/```(json)?/g, '')));
-          p.fails = 0;
-          const d = DateTime.fromFormat(due, 'yyyy-MM-dd HH:mm', { zone: tz });
-          return d.isValid && d.toMillis() > now() ? d.toMillis() : null;
-        } catch (e) {
-          console.error(`ai ${p.name}:`, e.name);
-          if (++p.fails >= 3) Object.assign(p, { fails: 0, off: now() + 300000 });
-        }
-      }
-      return null;
+      const r = await ask(`Сейчас ${nowText}. Найди срок задачи. Ответь только JSON {"due":"YYYY-MM-DD HH:MM"}.`, user(text), json(z.object({ due: z.string() })));
+      const d = r && DateTime.fromFormat(r.due, 'yyyy-MM-dd HH:mm', { zone: tz });
+      return d?.isValid && d.toMillis() > now() ? d.toMillis() : null;
     },
-    async transcribe(audio) {
-      const groq = providers.find((p) => p.name === 'groq');
-      if (!groq) return null;
-      const form = new FormData();
-      form.set('model', env.WHISPER_MODEL || 'whisper-large-v3-turbo');
-      form.set('file', new Blob([audio], { type: 'audio/ogg' }), 'voice.ogg');
-      return (await ask(groq, '/audio/transcriptions', form)).text?.trim() || null;
-    },
+    priority: (text) => ask('Оцени приоритет задачи от 1 до 10 (10 - самое важное). Ответь только JSON {"priority":N}.', user(text),
+      json(z.object({ priority: z.number().int().min(1).max(10) }))).then((r) => r?.priority ?? null),
+    split: (text) => ask('Разбей задачу на 3-7 коротких шагов на языке задачи. Ответь только JSON {"steps":["..."]}.', user(text),
+      json(z.object({ steps: z.array(z.string().min(1).max(200)).min(1).max(10) }))).then((r) => r?.steps ?? null),
+    review: (text) => ask('Дай короткий обзор недели по задачам и один совет. Не больше 4 предложений, по-русски, без разметки.', user(text), (s) => s.slice(0, 1000) || null),
+    transcribe: (audio) => ask('Запиши речь из аудио дословно. Ответь только текстом.',
+      [{ inlineData: { mimeType: 'audio/ogg', data: Buffer.from(audio).toString('base64') } }], (s) => s || null),
   };
 }

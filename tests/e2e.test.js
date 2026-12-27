@@ -171,3 +171,35 @@ test('карточка задачи меняет список; /undo отмен�
   assert.equal(e.tasks().length, 0);
   e.close();
 });
+
+test('/next, /stats, теги и .ics одной задачи', async () => {
+  const e = setup();
+  await e.say('+ 2 отчет #физика завтра');
+  await e.say('+ 9 полить цветы');
+  const last = () => e.log.filter(([m]) => m === 'sendMessage').at(-1)[1].text;
+  await e.say('/next');
+  assert.match(last(), /полить цветы/);
+  await e.say('/tasks #физика');
+  assert.match(last(), /отчет/);
+  assert.doesNotMatch(last(), /цветы/);
+  await e.say('/stats');
+  assert.match(last(), /Выполнено: 0/);
+  const { id } = e.tasks().find((t) => t.due_at);
+  await e.press(`t:${id}:ics`);
+  assert.ok(e.log.some(([m]) => m === 'sendDocument'));
+  e.close();
+});
+
+test('шаги, вечерний разбор и пересланное', async () => {
+  const e = setup();
+  await e.say('+ отчет сегодня');
+  const { id } = e.tasks()[0];
+  e.store.update(7, [id], { note: '☐ план\n☐ текст' });
+  await e.press(`t:${id}:st:0`);
+  assert.equal(e.tasks()[0].note, '☑ план\n☐ текст');
+  const due = e.tasks()[0].due_at;
+  await e.press('rv:move');
+  assert.equal(e.tasks()[0].due_at - due, 86400000);
+  await e.press('fw', 555);
+  e.close();
+});

@@ -68,11 +68,11 @@ function fold(line) {
   return out;
 }
 
-export function buildIcs(store, uid) {
+export function buildIcs(store, uid, only = null) {
   const { tz } = store.user(uid);
   const freq = { day: 'DAILY', week: 'WEEKLY', month: 'MONTHLY', year: 'YEARLY' };
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//planner//RU', 'X-WR-CALNAME:Планировщик'];
-  for (const t of store.active(uid).filter((x) => x.due_at)) {
+  for (const t of store.active(uid).filter((x) => x.due_at && (only === null || x.id === only))) {
     const day = at(t.due_at, tz);
     lines.push('BEGIN:VEVENT', `UID:task-${t.id}@planner`, `SEQUENCE:${t.version}`, `DTSTAMP:${utc(t.updated_at)}`, `SUMMARY:${text(t.title)}`);
     if (t.note) lines.push(`DESCRIPTION:${text(t.note)}`);

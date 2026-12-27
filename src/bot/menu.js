@@ -13,13 +13,18 @@ export const HELP = `<b>Как добавить задачу</b>
 <b>Команды</b>
 /3 - задача номер 3; /3 done, /3 del, /3 p 8, /3 до пт 18:00, /3 text Новый текст, /3 rem 1ч
 /1,4,5 done - несколько сразу
-/undo, /tasks, /today, /week, /menu`;
+/undo, /tasks, /today, /week, /menu
+/ai [номер] - функции ИИ
+/next - самое важное сейчас, /stats - итоги недели
+/tasks #тег - задачи с тегом`;
 
 const CYCLE = {
   endOfDay: ['18:00', '21:00', '23:59'],
   quiet: [null, '23-08', '22-07', '00-09'],
   ai: [false, true],
   digest: [null, '07:00', '08:30', '10:00'],
+  review: [null, '19:00', '21:00', '22:00'],
+  weekly: [false, true],
   sort: ['date', 'priority'],
   compact: [true, false],
   deleteMsgs: [true, false],
@@ -37,6 +42,7 @@ export function menuPage(store, uid, page = 'root') {
       [b(`Конец дня: ${s.endOfDay}`, 'cy:endOfDay'), b(`Приоритет: ${s.priority}`, 'prio')],
       [b('Напоминания по умолчанию', 'rem')],
       [b(`Тихие часы: ${s.quiet ?? 'нет'}`, 'cy:quiet'), b(`Сводка: ${s.digest ?? 'нет'}`, 'cy:digest')],
+      [b(`Вечерний разбор: ${s.review ?? 'выкл'}`, 'cy:review'), b(`Обзор недели: ${onOff(s.weekly)}`, 'cy:weekly')],
       [b(`Сортировка: ${s.sort === 'date' ? 'по сроку' : 'по приоритету'}`, 'cy:sort')],
       [b(`Компактно: ${onOff(s.compact)}`, 'cy:compact'), b(`Удалять мои: ${onOff(s.deleteMsgs)}`, 'cy:deleteMsgs')],
       [b(`ИИ (текст уходит третьей стороне): ${onOff(s.ai)}`, 'cy:ai')],
@@ -94,4 +100,43 @@ export function periodView(store, uid, period) {
     text += block;
   }
   return list.length ? text : `${text}\n\nЗадач нет.`;
+}
+
+// /next: приоритет плюс надбавка за близость срока
+export function nextView(store, uid) {
+  const now = store.now();
+  const { tz } = store.user(uid);
+  const urgency = (t) => {
+    if (!t.due_at) return 0;
+    const left = (t.due_at - now) / store.DAY;
+    return left < 0 ? 10 : left <= 1 ? 6 : left <= 3 ? 3 : left <= 7 ? 1 : 0;
+  };
+  const best = store.active(uid).sort((a, b) => b.priority + urgency(b) - a.priority - urgency(a) || (a.due_at ?? Infinity) - (b.due_at ?? Infinity))[0];
+  if (!best) return { text: 'Задач нет.' };
+  const num = store.db.prepare('SELECT num FROM render_map WHERE user_id=? AND task_id=?').get(uid, best.id)?.num;
+  return { text: `<b>Сейчас важнее всего</b>\n${line(best, num ?? '-', DateTime.fromMillis(now, { zone: tz }))}`, id: best.id };
+}
+
+export function statsView(store, uid) {
+  const { tz } = store.user(uid);
+  const now = DateTime.fromMillis(store.now(), { zone: tz });
+  const done = store.doneSince(uid, now.startOf('week').toMillis());
+  const dated = done.filter((t) => t.due_at);
+  const late = store.active(uid).filter((t) => t.due_at && t.due_at < store.now()).length;
+  return `<b>Эта неделя</b>\nВыполнено: ${done.length}\nВовремя: ${dated.filter((t) => t.done_at <= t.due_at).length} из ${dated.length} со сроком\nСейчас просрочено: ${late}`;
+}
+
+export function tagView(store, uid, tag) {
+  const { tz } = store.user(uid);
+  const now = DateTime.fromMillis(store.now(), { zone: tz });
+  const num = new Map(store.db.prepare('SELECT num, task_id FROM render_map WHERE user_id=?').all(uid).map((r) => [r.task_id, r.num]));
+  const has = (t) => (t.title.toLowerCase().match(/#[\p{L}\p{N}_]+/gu) ?? []).includes(tag.toLowerCase());
+  let text = `<b>${esc(tag)}</b>`;
+  const list = sortTasks(store.active(uid).filter(has), now);
+  for (const t of list) {
+    const row = `\n${line(t, num.get(t.id) ?? '-', now)}`;
+    if (text.length + row.length > 3900) return `${text}\n...и другие задачи`;
+    text += row;
+  }
+  return list.length ? text : `${text}\nЗадач нет.`;
 }

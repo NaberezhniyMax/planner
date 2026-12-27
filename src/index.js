@@ -10,12 +10,14 @@ import { createScheduler } from './jobs/scheduler.js';
 const cfg = loadConfig();
 const db = openDb(cfg.dbPath, cfg.dbKey);
 const store = createStore(db, cfg.masterKey);
-const { bot, chat } = createBot({ token: cfg.token, store, allowed: cfg.allowed, webappUrl: cfg.webappUrl, ai: createAi(process.env) });
-const server = createServer({ store, chat, token: cfg.token, allowed: cfg.allowed, webappUrl: cfg.webappUrl });
-const scheduler = createScheduler(store, chat);
+const ai = createAi(process.env);
+const { bot, chat } = createBot({ token: cfg.token, store, allowed: cfg.allowed, webappUrl: cfg.webappUrl, ai });
+const server = createServer({ store, chat, token: cfg.token, allowed: cfg.allowed, webappUrl: cfg.webappUrl, ai });
+const scheduler = createScheduler(store, chat, ai);
 
 await bot.api.setMyCommands([
   { command: 'tasks', description: 'Список вниз' }, { command: 'today', description: 'Сегодня' },
+  { command: 'ai', description: 'Функции ИИ' }, { command: 'next', description: 'Самое важное сейчас' }, { command: 'stats', description: 'Итоги недели' },
   { command: 'week', description: 'Неделя' }, { command: 'menu', description: 'Меню' },
   { command: 'undo', description: 'Отменить действие' }, { command: 'help', description: 'Помощь' }, { command: 'archive', description: 'Архив' }, { command: 'app', description: 'Приложение' },
 ]);

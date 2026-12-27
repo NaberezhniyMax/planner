@@ -481,6 +481,78 @@ function ticks(p){
   for(let i = 1; i <= 10; i++) h += '<i class="' + (i <= p ? 'on' : '') + '"></i>';
   return h;
 }
+/* ───────── шаги, ИИ, сводка, теги ───────── */
+const stepsOf = t => (t.note || '').split('\n').map((l, i) => ({ l, i })).filter(x => /^[☐☑] /.test(x.l));
+const tagsOf = t => t.title.toLowerCase().match(/#[\p{L}\p{N}_]+/gu) || [];
+let tagFilter = null;
+
+function stepsHTML(t){
+  return stepsOf(t).map(({ l, i }) => `<div style="display:flex;gap:6px;margin-bottom:6px">
+      <button class="btn" style="flex:1;text-align:left" data-step="${i}">${esc(l)}</button>
+      <button class="btn" style="width:44px;flex:none" data-del="${i}" aria-label="Удалить шаг">×</button></div>`).join('')
+    + `<div style="display:flex;gap:6px;margin-bottom:6px">
+      <input id="newStep" placeholder="Новый шаг" maxlength="200" style="flex:1;min-width:0;font-size:16px;padding:8px;background:transparent;color:inherit;border:1px solid var(--ink-3);border-radius:8px">
+      <button class="btn" style="width:44px;flex:none" data-addstep="1" aria-label="Добавить шаг">+</button></div>
+    <div class="chips"><button class="chip" data-ai="prio">ИИ: приоритет</button>${stepsOf(t).length ? '' : '<button class="chip" data-ai="split">ИИ: шаги</button>'}<button class="chip" data-ai="due">ИИ: срок</button></div>`;
+}
+
+/* изменить задачу и остаться в ее карточке */
+async function change(t, request){
+  try{
+    await request();
+    await refresh();
+    const next = state.tasks.find(x => x.id === t.id && x.status === 'active');
+    if(next && sheet.open) openSheet(next);
+  }catch(e){ toast(e.message); }
+}
+
+async function runAi(t, el){
+  el.disabled = true;
+  el.textContent = 'Думаю...';
+  const op = el.dataset.ai;
+  await change(t, async () => {
+    const r = await api(`tasks/${t.id}/ai`, 'POST', { version: t.version, op });
+    if(!r.due) return;
+    // срок применяется только после подтверждения
+    const ok = await new Promise(done => {
+      el.disabled = false;
+      el.textContent = 'Применить: ' + fmtDateTime(toWall(r.due));
+      el.removeAttribute('data-ai');
+      el.onclick = ev => { ev.stopPropagation(); done(true); };
+      sheet.addEventListener('close', () => done(false), { once: true });
+    });
+    if(ok) await api(`tasks/${t.id}`, 'PATCH', { version: t.version, dueAt: r.due, hasTime: true });
+  });
+}
+
+function summary(active, now){
+  const week = addDays(startOfDay(now), -((now.getDay() + 6) % 7));
+  const done = state.tasks.filter(t => t.status === 'done' && t.doneAt >= week).length;
+  const late = active.filter(t => t.due && t.due < now).length;
+  const urgency = t => { if(!t.due) return 0; const d = (t.due - now) / 864e5; return d < 0 ? 10 : d <= 1 ? 6 : d <= 3 ? 3 : d <= 7 ? 1 : 0; };
+  const best = [...active].sort((a, b) => b.p + urgency(b) - a.p - urgency(a))[0];
+  const box = document.createElement('div');
+  box.innerHTML = `<div class="sec">За неделю выполнено: ${done}${late ? ` · просрочено: ${late}` : ''}</div>`
+    + (best ? `<button class="btn" style="text-align:left">Сейчас: ${esc(best.title)}</button>` : '');
+  if(best) box.lastChild.onclick = () => openSheet(best);
+  const tags = [...new Set(active.flatMap(tagsOf))];
+  if(tagFilter && !tags.includes(tagFilter)) tagFilter = null;
+  if(tags.length){
+    const chips = document.createElement('div');
+    chips.className = 'chips';
+    chips.style.marginTop = '10px';
+    chips.append(...tags.map(tag => {
+      const b = document.createElement('button');
+      b.className = 'chip' + (tag === tagFilter ? ' on' : '');
+      b.textContent = tag;
+      b.onclick = () => { tagFilter = tag === tagFilter ? null : tag; renderList(); };
+      return b;
+    }));
+    box.append(chips);
+  }
+  return box;
+}
+
 function taskRow(t, num, done = false){
   const li = document.createElement('li');
   li.className = 'task' + (done ? ' done' : '');
@@ -489,7 +561,7 @@ function taskRow(t, num, done = false){
     <span class="num">${num ? '/' + num : ''}</span>
     <span>
       <span class="title${t.p >= 8 ? ' hi' : ''}">${esc(t.title)}</span>
-      <span class="meta${sectionOf(t, now) === 'overdue' ? ' alarm' : ''}">${esc(metaFor(t, now))}</span>
+      <span class="meta${sectionOf(t, now) === 'overdue' ? ' alarm' : ''}">${esc(metaFor(t, now))}${stepsOf(t).length ? ` · ${stepsOf(t).filter(x => x.l[0] === '☑').length}/${stepsOf(t).length}` : ''}</span>
     </span>
     <span class="prio">${ticks(t.p)}</span>`;
   if(!done) li.addEventListener('click', () => openSheet(t));
@@ -506,7 +578,10 @@ function renderList(){
   if(!active.length){
     root.innerHTML = '<p class="empty">Пусто. Добавьте задачу строкой <code>+ сделать дз до пятницы</code>.</p>';
   } else {
-    groups.forEach(g => {
+    root.appendChild(summary(active, now));
+    groups.forEach(all => {
+      const g = tagFilter ? { ...all, items: all.items.filter(t => tagsOf(t).includes(tagFilter)) } : all;
+      if(!g.items.length) return;
       const sec = document.createElement('div');
       sec.className = 'sec' + (g.key === 'overdue' ? ' alarm' : '');
       sec.innerHTML = `${esc(g.label)}<span class="n">${g.items.length}</span>`;
@@ -548,6 +623,7 @@ function sheetMainHTML(t){
     </div>
     <div class="sheet-meta">P${t.p} · ${esc(metaFor(t, now))}</div>
     <div class="sheet-actions">
+      ${stepsHTML(t)}
       <button class="btn ok" data-action="done">Выполнено</button>
       <div class="row2">
         <button class="btn" data-action="postpone">Перенести</button>
@@ -591,6 +667,23 @@ function openSheet(t, mode = 'main'){
 sheet.addEventListener('close', () => $('#app').classList.remove('modal-open'));
 
 sheet.addEventListener('click', e => {
+  const ctl = e.target.closest('[data-step],[data-del],[data-addstep],[data-ai]');
+  if(ctl){
+    const t = sheetTask;
+    if(ctl.dataset.ai){ runAi(t, ctl); return; }
+    const lines = (t.note || '').split('\n').filter((l, i, a) => a.length > 1 || l);
+    if(ctl.dataset.del) lines.splice(+ctl.dataset.del, 1);
+    else if(ctl.dataset.step){
+      const i = +ctl.dataset.step;
+      lines[i] = (lines[i][0] === '☐' ? '☑' : '☐') + lines[i].slice(1);
+    } else {
+      const text = sheet.querySelector('#newStep').value.trim();
+      if(!text) return;
+      lines.push('☐ ' + text);
+    }
+    change(t, () => api(`tasks/${t.id}`, 'PATCH', { version: t.version, note: lines.join('\n') }));
+    return;
+  }
   if(e.target === sheet){
     const r = sheet.getBoundingClientRect();
     const inside = e.clientX >= r.left && e.clientX <= r.right &&
@@ -904,6 +997,8 @@ const SETTINGS = [
   ['priority','Приоритет по умолчанию', [1,2,3,4,5,6,7,8,9,10]],
   ['quiet','Тихие часы', [null,'23-08','22-07','00-09']],
   ['digest','Утренняя сводка', [null,'07:00','08:30','10:00']],
+  ['review','Вечерний разбор', [null,'19:00','21:00','22:00']],
+  ['weekly','Обзор недели (вс)', [false,true]],
   ['sort','Сортировка в чате', ['date','priority'], { date:'по сроку', priority:'по приоритету' }],
   ['compact','Компактный список', [true,false]],
   ['deleteMsgs','Удалять мои сообщения', [true,false]],

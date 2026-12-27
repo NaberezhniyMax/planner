@@ -32,9 +32,15 @@ test('бэкап зашифрован и восстанавливается', ()
   }
 });
 
-test('ИИ переходит к следующему провайдеру', async () => {
-  const fetch = async (url) => (url.includes('groq') ? { ok: false, status: 429 }
-    : { ok: true, json: async () => ({ choices: [{ message: { content: '{"due":"2026-12-30 10:00"}' } }] }) });
-  const ai = createAi({ AI_ENABLED: 'true', GROQ_API_KEY: 'k', GROQ_MODEL: 'm', GEMINI_API_KEY: 'k', GEMINI_MODEL: 'm' }, { fetch, now: () => now });
+test('ИИ переходит к следующему ключу Gemini', async () => {
+  const used = [];
+  const fetch = async (url, o) => {
+    used.push(o.headers['x-goog-api-key']);
+    return used.length === 1 ? { ok: false, status: 429 }
+      : { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: '{"due":"2026-12-30 10:00"}' }] } }] }) };
+  };
+  const now = Date.parse('2026-12-24T12:00:00Z');
+  const ai = createAi({ AI_ENABLED: 'true', GEMINI_API_KEY1: 'a', GEMINI_API_KEY2: 'b' }, { fetch, now: () => now });
   assert.equal(await ai.due('после пар в среду', 'Europe/Kyiv'), Date.parse('2026-12-30T08:00:00Z'));
+  assert.deepEqual(used, ['a', 'b']);
 });

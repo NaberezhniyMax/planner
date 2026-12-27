@@ -33,11 +33,12 @@ const Settings = z.object({
   endOfDay: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
   sort: z.enum(['date', 'priority']).optional(), compact: z.boolean().optional(), ai: z.boolean().optional(), deleteMsgs: z.boolean().optional(),
   quiet: z.string().regex(/^\d\d-\d\d$/).nullable().optional(),
+  review: z.string().regex(/^\d\d:\d\d$/).nullable().optional(), weekly: z.boolean().optional(),
   digest: z.string().regex(/^\d\d:\d\d$/).nullable().optional(),
 }).strict();
 const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 
-export function createServer({ store, chat, token, allowed = [], webappUrl = '' }) {
+export function createServer({ store, chat, token, allowed = [], webappUrl = '', ai = null }) {
   const app = Fastify({ bodyLimit: 16384 });
 
   for (const [url, [file, type]] of Object.entries(FILES)) {
@@ -117,6 +118,21 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '' 
     if (Object.keys(patch).length) store.update(req.uid, [t.id], patch);
     await sync(req.uid);
     return dto(store.get(req.uid, t.id));
+  });
+  app.post('/api/tasks/:id/ai', async (req) => {
+    const b = z.object({ version, op: z.enum(['prio', 'split', 'due']) }).parse(req.body);
+    const u = store.user(req.uid);
+    if (!ai || !u.settings.ai) fail(400, 'ИИ выключен в настройках или на сервере');
+    const t = current(req, b.version);
+    const res = b.op === 'prio' ? await ai.priority(t.title) : b.op === 'split' ? await ai.split(t.title) : await ai.due(t.title, u.tz);
+    if (!res) fail(502, 'ИИ не смог ответить');
+    if (b.op === 'due') return { due: res };
+    current(req, b.version); // пока ждали ИИ, задачу могли изменить
+    const patch = b.op === 'prio' ? { priority: res }
+      : { note: [t.note, ...res.map((s) => `☐ ${s.replace(/\s+/g, ' ')}`)].filter(Boolean).join('\n').slice(0, 2000) };
+    store.update(req.uid, [t.id], patch);
+    await sync(req.uid);
+    return {};
   });
   for (const [method, url, action] of [['delete', '/api/tasks/:id', 'remove'], ['post', '/api/tasks/:id/done', 'complete']]) {
     app[method](url, async (req) => {

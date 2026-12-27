@@ -1,6 +1,7 @@
 // Периодические дела: напоминания, удаление временных сообщений, смена дня, сводка, лимит 48 часов.
 import { DateTime } from 'luxon';
 import { esc, cut, btn, dueTag } from '../core/render.js';
+import { statsView } from '../bot/menu.js';
 
 export function quietEnd(quiet, now) {
   if (!quiet) return null;
@@ -12,7 +13,7 @@ export function quietEnd(quiet, now) {
   return end > now ? end : end.plus({ days: 1 });
 }
 
-export function createScheduler(store, chat) {
+export function createScheduler(store, chat, ai = null) {
   const q = (sql) => store.db.prepare(sql);
 
   async function reminders() {
@@ -51,6 +52,21 @@ export function createScheduler(store, chat) {
       const over = tasks.filter((t) => t.due_at < store.now()).length;
       await chat.temp(uid, `Доброе утро. На сегодня задач: ${tasks.length - over}, просрочено: ${over}.`, null, 12 * 3600, { disable_notification: false });
       bump = true;
+    }
+    const time = now.toFormat('HH:mm');
+    const quiet = quietEnd(u.settings.quiet, now);
+    if (!quiet && u.settings.review && u.ui.review !== today && time >= u.settings.review) {
+      patch.review = today;
+      const left = store.active(uid).filter((t) => t.due_at && t.due_at <= now.endOf('day').toMillis()).length;
+      if (left) await chat.temp(uid, `Не выполнено задач: ${left}. Перенести на завтра?`, [[btn('Перенести', 'rv:move', 'success'), btn('Оставить', 'm:close')]], 3 * 3600, { disable_notification: false });
+    }
+    if (!quiet && u.settings.weekly && now.weekday === 7 && u.ui.weekly !== today && time >= '19:00') {
+      patch.weekly = today;
+      const stats = statsView(store, uid);
+      // не ждем ИИ, чтобы не задерживать напоминания
+      const send = (note) => chat.temp(uid, note ? `${stats}\n\n${esc(note)}` : stats, [[btn('Закрыть', 'm:close')]], 12 * 3600);
+      if (ai && u.settings.ai) ai.review(stats).then(send).catch((e) => console.error('weekly:', e.message));
+      else await send();
     }
     if (Object.keys(patch).length) store.setUser(uid, { ui: patch });
     if (bump) return chat.sync(uid, { bump: true });

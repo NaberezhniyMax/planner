@@ -3,10 +3,10 @@ import { autoRetry } from '@grammyjs/auto-retry';
 import { DateTime, IANAZone } from 'luxon';
 import { parse, parseReminder } from '../core/parser.js';
 import { btn, esc, cut, dueTag } from '../core/render.js';
-import { actionKeyboard } from './keyboards.js';
-import { exportJson } from '../core/export.js';
+import { actionKeyboard, stepsOf } from './keyboards.js';
+import { exportJson, buildIcs } from '../core/export.js';
 import { createChat } from './chat.js';
-import { HELP, menuPage, applySetting, periodView } from './menu.js';
+import { HELP, menuPage, applySetting, periodView, nextView, statsView, tagView } from './menu.js';
 
 const SELECT_MS = 45000;
 const INPUT_MS = 120000;
@@ -47,6 +47,68 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
     await toast(ctx, ok ? 'Срок изменен' : 'Задача уже изменена');
     await chat.drop(uid, ctx.callbackQuery.message.message_id);
     await chat.sync(uid);
+  });
+
+  // ---------- меню /ai ----------
+  const AI_OPS = { prio: 'Приоритет', split: 'Разбить на шаги', due: 'Уточнить срок', week: 'Обзор недели' };
+  const aiNote = (uid, text, keyboard = [[btn('Закрыть', 'm:close')]]) => chat.temp(uid, text, keyboard, 120);
+  async function runAi(uid, op, id) {
+    if (op === 'week') {
+      const stats = statsView(store, uid);
+      const note = await ai.review(stats);
+      return aiNote(uid, note ? `${stats}\n\n${esc(note)}` : `${stats}\n\nИИ не ответил`);
+    }
+    const task = store.get(uid, id);
+    if (task?.status !== 'active') return aiNote(uid, 'Задача уже изменена');
+    let done = null;
+    if (op === 'prio') {
+      const p = await ai.priority(task.title);
+      if (p) { store.update(uid, [id], { priority: p }); done = `Приоритет: ${p}`; }
+    } else if (op === 'split') {
+      if (stepsOf(task).length) return aiNote(uid, 'У задачи уже есть шаги');
+      const steps = await ai.split(task.title);
+      if (steps) {
+        const note = [task.note, ...steps.map((s) => `☐ ${s.replace(/\s+/g, ' ')}`)].filter(Boolean).join('\n').slice(0, 2000);
+        store.update(uid, [id], { note });
+        await chat.temp(uid, `<b>${esc(cut(task.title, 200))}</b>: шаги добавлены`, actionKeyboard(store, uid, store.get(uid, id), 'steps'), 120);
+        return chat.sync(uid);
+      }
+    } else {
+      const due = await ai.due(task.title, nowIn(uid).zoneName);
+      if (due) return aiNote(uid, `ИИ предлагает срок: <b>${DateTime.fromMillis(due, { zone: nowIn(uid).zoneName }).toFormat('dd.MM.yyyy HH:mm')}</b>`, [[btn('Применить', `ai:${id}:${due}`)]]);
+    }
+    await aiNote(uid, done ? `${done}. Отменить: /undo` : 'ИИ не смог ответить');
+    return chat.sync(uid);
+  }
+  bot.callbackQuery(/^a:(prio|split|due|week):(\d+)$/, async (ctx) => {
+    const uid = ctx.from.id;
+    const [, op, id] = ctx.match;
+    await toast(ctx);
+    if (!aiOn(uid)) return aiNote(uid, 'ИИ выключен: /menu, настройки');
+    await chat.drop(uid, ctx.callbackQuery.message.message_id);
+    if (op !== 'week' && id === '0') {
+      const list = store.active(uid).slice(0, 20);
+      return aiNote(uid, `${AI_OPS[op]}: выберите задачу`, [...list.map((t) => [btn(cut(t.title, 40), `a:${op}:${t.id}`)]), [btn('Закрыть', 'm:close')]]);
+    }
+    // не ждем: ответ ИИ не должен задерживать остальные обновления
+    runAi(uid, op, +id).catch((e) => console.error('ai:', e.message));
+  });
+
+  // ---------- пересланное сообщение ----------
+  bot.on('message', async (ctx, next) => {
+    const text = ctx.message.text ?? ctx.message.caption;
+    if (!ctx.message.forward_origin || !text) return next();
+    await chat.temp(ctx.from.id, 'Создать задачу из пересланного?', [[btn('Создать', 'fw', 'success'), btn('Нет', 'm:close')]], 600,
+      { reply_parameters: { message_id: ctx.message.message_id } });
+    chat.bump(ctx.from.id);
+  });
+  bot.callbackQuery('fw', async (ctx) => {
+    const card = ctx.callbackQuery.message;
+    const source = card.reply_to_message;
+    const text = (source?.text ?? source?.caption)?.replace(/\s+/g, ' ').trim().slice(0, 1000);
+    await toast(ctx, text ? undefined : 'Сообщение удалено');
+    await chat.drop(ctx.from.id, card.message_id);
+    if (text) await add({ from: ctx.from, message: { message_id: source.message_id }, deleteMessage: async () => {} }, [text]);
   });
 
   bot.on('message:pinned_message', (ctx) => ctx.deleteMessage().catch(() => {}));
@@ -164,6 +226,19 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
       store.addReminder(id, r.fireAt);
       return close('Напоминание задано');
     }
+    if (action === 'ics') {
+      await toast(ctx);
+      await ctx.replyWithDocument(new InputFile(Buffer.from(buildIcs(store, uid, id)), `task_${id}.ics`));
+      return chat.bump(uid);
+    }
+    if (action === 'steps' || action === 'ai') return show(action);
+    if (action === 'st') {
+      const lines = task.note.split('\n');
+      const l = lines[+arg];
+      if (/^[☐☑] /.test(l ?? '')) lines[+arg] = (l[0] === '☐' ? '☑' : '☐') + l.slice(1);
+      store.update(uid, [id], { note: lines.join('\n') });
+      return show('steps');
+    }
     if (action === 'rok') return close(`Напоминаний: ${store.reminders(id).length}`);
     if (action === 'ask') {
       await toast(ctx);
@@ -173,6 +248,19 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
       return chat.bump(uid);
     }
     return toast(ctx);
+  });
+
+  bot.callbackQuery('rv:move', async (ctx) => {
+    const uid = ctx.from.id;
+    const end = nowIn(uid).endOf('day').toMillis();
+    const list = store.active(uid).filter((t) => t.due_at && t.due_at <= end);
+    for (const t of list) {
+      const [due, hasTime] = quickDue(uid, t, 'tom');
+      store.update(uid, [t.id], { due_at: due.toMillis(), has_time: hasTime ? 1 : 0 });
+    }
+    await toast(ctx, `Перенесено: ${list.length}`);
+    await chat.drop(uid, ctx.callbackQuery.message.message_id);
+    await chat.sync(uid);
   });
 
   bot.callbackQuery(/^u:(\d+)$/, async (ctx) => {
@@ -321,6 +409,22 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
         await chat.temp(uid, p.text, p.keyboard, 120);
         return chat.sync(uid, { bump: true });
       }
+      const close = [[btn('Закрыть', 'm:close')]];
+      const tag = text.match(/^\/tasks(?:@\w+)?\s+(#[\p{L}\p{N}_]+)/u)?.[1];
+      if (tag) { await chat.temp(uid, tagView(store, uid, tag), close, 90); return consume(ctx); }
+      if (cmd === 'ai') {
+        const num = text.match(/^\/ai(?:@\w+)?\s+\/?(\d+)/)?.[1];
+        const id = (num && store.byNum(uid, +num)) || 0;
+        if (!aiOn(uid)) await aiNote(uid, 'ИИ выключен: проверьте /menu и .env');
+        else await aiNote(uid, '<b>Функции ИИ</b>', [...Object.entries(AI_OPS).map(([op, label]) => [btn(label, `a:${op}:${id}`)]), [btn('Закрыть', 'm:close')]]);
+        return consume(ctx);
+      }
+      if (cmd === 'next') {
+        const n = nextView(store, uid);
+        await chat.temp(uid, n.text, n.id ? [[btn('Выполнено', `t:${n.id}:done`, 'success'), btn('Перенести', `t:${n.id}:move`)], ...close] : close, 90);
+        return consume(ctx);
+      }
+      if (cmd === 'stats') { await chat.temp(uid, statsView(store, uid), close, 90); return consume(ctx); }
       if (cmd === 'tasks') { await ctx.deleteMessage().catch(() => {}); return chat.sync(uid, { bump: true }); }
       if (cmd === 'today' || cmd === 'week') await chat.temp(uid, periodView(store, uid, cmd), [[btn('Закрыть', 'm:close')]], 90);
       else if (cmd === 'app') {
