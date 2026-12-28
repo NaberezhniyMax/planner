@@ -30,4 +30,4 @@ jobs:
 
             pm2 restart planner --update-env
 
-            echo "Deployed build: ${APP_BUILD}
+            echo "Deployed build: ${APP_BUILD}"
