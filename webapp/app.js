@@ -119,11 +119,17 @@ function applyTheme(pref, persist = true){
   if(persist) try{ localStorage.setItem(THEME_KEY, pref); }catch(e){}
   const resolved = resolveTheme(pref);
   document.documentElement.dataset.theme = resolved;
+  const tp = tg?.themeParams || {};
+  for(const [css, key] of [['--paper','bg_color'],['--paper-2','secondary_bg_color'],['--ink','text_color'],['--ink-2','hint_color'],['--marker','button_color'],['--on-marker','button_text_color']]){
+    if(pref === 'auto' && tp[key]) document.documentElement.style.setProperty(css, tp[key]);
+    else document.documentElement.style.removeProperty(css);
+  }
   const meta = document.querySelector('meta[name="theme-color"]');
   if(meta) meta.setAttribute('content', resolved === 'dark' ? '#14191C' : '#E9EDEE');
   $$('#themeSeg button').forEach(b =>
     b.setAttribute('aria-checked', String(b.dataset.themeOpt === pref)));
 }
+tg?.onEvent?.('themeChanged', () => applyTheme(themePref(), false));
 if(mqDark.addEventListener){
   mqDark.addEventListener('change', () => {
     if(themePref() === 'auto') applyTheme('auto', false);
@@ -489,6 +495,7 @@ let tagFilter = null;
 function stepsHTML(t){
   return stepsOf(t).map(({ l, i }) => `<div style="display:flex;gap:6px;margin-bottom:6px">
       <button class="btn" style="flex:1;text-align:left" data-step="${i}">${esc(l)}</button>
+      <button class="btn" style="width:44px;flex:none" data-rename="${i}" aria-label="Переименовать шаг">✎</button>
       <button class="btn" style="width:44px;flex:none" data-del="${i}" aria-label="Удалить шаг">×</button></div>`).join('')
     + `<div style="display:flex;gap:6px;margin-bottom:6px">
       <input id="newStep" placeholder="Новый шаг" maxlength="200" style="flex:1;min-width:0;font-size:16px;padding:8px;background:transparent;color:inherit;border:1px solid var(--ink-3);border-radius:8px">
@@ -535,6 +542,8 @@ function summary(active, now){
   box.innerHTML = `<div class="sec">За неделю выполнено: ${done}${late ? ` · просрочено: ${late}` : ''}</div>`
     + (best ? `<button class="btn" style="text-align:left">Сейчас: ${esc(best.title)}</button>` : '');
   if(best) box.lastChild.onclick = () => openSheet(best);
+  box.firstChild.onclick = openStats;
+  box.firstChild.textContent += ' · статистика ›';
   const tags = [...new Set(active.flatMap(tagsOf))];
   if(tagFilter && !tags.includes(tagFilter)) tagFilter = null;
   if(tags.length){
@@ -553,6 +562,30 @@ function summary(active, now){
   return box;
 }
 
+function openSheetWith(html){
+  sheet.querySelector('.sheet-body').innerHTML = '<div class="sheet-handle"></div>' + html;
+  if(!sheet.open) sheet.showModal();
+}
+function openDone(t){
+  sheetTask = t;
+  openSheetWith(`<div class="sheet-title">${esc(t.title)}</div>
+    <p style="white-space:pre-wrap">${esc(t.note || '')}</p>
+    <button class="btn ok" data-restore="1">Вернуть в активные</button>`);
+}
+function openStats(){
+  const now = nowTz();
+  const week = addDays(startOfDay(now), -((now.getDay() + 6) % 7));
+  const done = state.tasks.filter(t => t.status === 'done' && t.doneAt >= week);
+  const counts = [0,1,2,3,4,5,6].map(i => done.filter(t => +startOfDay(t.doneAt) === +addDays(week, i)).length);
+  const max = Math.max(1, ...counts);
+  const dated = done.filter(t => t.due);
+  const late = state.tasks.filter(t => t.status !== 'done' && t.due && t.due < now).length;
+  openSheetWith(`<div class="sheet-title">Эта неделя</div>
+    <div class="bars">${counts.map((n, i) => `<span>${n || ''}<i style="height:${n / max * 60}px"></i>${['пн','вт','ср','чт','пт','сб','вс'][i]}</span>`).join('')}</div>
+    <p>Выполнено: ${done.length}<br>Вовремя: ${dated.filter(t => t.doneAt <= t.due).length} из ${dated.length}<br>Сейчас просрочено: ${late}</p>
+    <button class="btn" data-review="1">ИИ-обзор</button>`);
+}
+
 function taskRow(t, num, done = false){
   const li = document.createElement('li');
   li.className = 'task' + (done ? ' done' : '');
@@ -561,12 +594,32 @@ function taskRow(t, num, done = false){
     <span class="num">${num ? '/' + num : ''}</span>
     <span>
       <span class="title${t.p >= 8 ? ' hi' : ''}">${esc(t.title)}</span>
-      <span class="meta${sectionOf(t, now) === 'overdue' ? ' alarm' : ''}">${esc(metaFor(t, now))}${stepsOf(t).length ? ` · ${stepsOf(t).filter(x => x.l[0] === '☑').length}/${stepsOf(t).length}` : ''}</span>
+      <span class="meta${sectionOf(t, now) === 'overdue' ? ' alarm' : ''}">${esc(metaFor(t, now))}${t.repeat && !done ? ' · повтор' : ''}${stepsOf(t).length ? ` · ${stepsOf(t).filter(x => x.l[0] === '☑').length}/${stepsOf(t).length}` : ''}</span>
     </span>
     <span class="prio">${ticks(t.p)}</span>`;
-  if(!done) li.addEventListener('click', () => openSheet(t));
+  li.addEventListener('click', () => done ? openDone(t) : openSheet(t));
   return li;
 }
+let listView = 'all';
+$('#search').addEventListener('input', () => renderList());
+$('#viewChips').addEventListener('click', e => {
+  const v = e.target.dataset.v;
+  if(!v) return;
+  listView = v;
+  $$('#viewChips button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  renderList();
+});
+function inView(t, now){
+  if(listView === 'all') return true;
+  return !!t.due && t.due < addDays(startOfDay(now), listView === 'today' ? 1 : 7);
+}
+function plainList(root, tasks){
+  const ul = document.createElement('ul');
+  ul.className = 'tasks';
+  tasks.forEach(t => ul.appendChild(taskRow(t, t.status === 'done' ? null : t.num, t.status === 'done')));
+  root.appendChild(ul);
+}
+
 function renderList(){
   const root = $('#taskList');
   root.innerHTML = '';
@@ -575,12 +628,19 @@ function renderList(){
   const active = activeFlat(now);
   $('#viewCount').textContent = active.length ? `(${active.length})` : '';
 
+  const q = $('#search').value.trim().toLowerCase();
+  if(q){
+    const found = state.tasks.filter(t => `${t.title} ${t.note || ''}`.toLowerCase().includes(q));
+    if(found.length) plainList(root, found);
+    else root.innerHTML = '<p class="empty">Ничего не найдено</p>';
+    return;
+  }
   if(!active.length){
     root.innerHTML = '<p class="empty">Пусто. Добавьте задачу строкой <code>+ сделать дз до пятницы</code>.</p>';
   } else {
     root.appendChild(summary(active, now));
     groups.forEach(all => {
-      const g = tagFilter ? { ...all, items: all.items.filter(t => tagsOf(t).includes(tagFilter)) } : all;
+      const g = { ...all, items: all.items.filter(t => inView(t, now) && (!tagFilter || tagsOf(t).includes(tagFilter))) };
       if(!g.items.length) return;
       const sec = document.createElement('div');
       sec.className = 'sec' + (g.key === 'overdue' ? ' alarm' : '');
@@ -667,9 +727,23 @@ function openSheet(t, mode = 'main'){
 sheet.addEventListener('close', () => $('#app').classList.remove('modal-open'));
 
 sheet.addEventListener('click', e => {
-  const ctl = e.target.closest('[data-step],[data-del],[data-addstep],[data-ai]');
+  const ctl = e.target.closest('[data-step],[data-del],[data-addstep],[data-ai],[data-rename],[data-restore],[data-review]');
   if(ctl){
     const t = sheetTask;
+    if(ctl.dataset.review){
+      ctl.disabled = true;
+      api('review', 'POST', {}).then(r => { ctl.replaceWith(Object.assign(document.createElement('p'), { textContent: r.text })); })
+        .catch(err => { ctl.disabled = false; toast(err.message); });
+      return;
+    }
+    if(ctl.dataset.restore){ sheet.close(); act(() => api(`tasks/${t.id}/restore`, 'POST', {}), 'Возвращено'); return; }
+    if(ctl.dataset.rename){
+      const input = sheet.querySelector('#newStep');
+      input.value = t.note.split('\n')[+ctl.dataset.rename].slice(2);
+      input.dataset.edit = ctl.dataset.rename;
+      input.focus();
+      return;
+    }
     if(ctl.dataset.ai){ runAi(t, ctl); return; }
     const lines = (t.note || '').split('\n').filter((l, i, a) => a.length > 1 || l);
     if(ctl.dataset.del) lines.splice(+ctl.dataset.del, 1);
@@ -679,7 +753,9 @@ sheet.addEventListener('click', e => {
     } else {
       const text = sheet.querySelector('#newStep').value.trim();
       if(!text) return;
-      lines.push('☐ ' + text);
+      const at = sheet.querySelector('#newStep').dataset.edit;
+      if(at) lines[+at] = lines[+at].slice(0, 2) + text;
+      else lines.push('☐ ' + text);
     }
     change(t, () => api(`tasks/${t.id}`, 'PATCH', { version: t.version, note: lines.join('\n') }));
     return;
@@ -859,6 +935,14 @@ function openTask(t){
   const now = nowTz();
   $('#taskTitle').value = t ? t.title : '';
   $('#taskNote').value = t ? (t.note || '') : '';
+  const rep = $('#taskRepeat');
+  rep.querySelectorAll('[data-custom]').forEach(o => o.remove());
+  if(t?.repeat && ![...rep.options].some(o => o.value === t.repeat)){
+    const [unit, n] = t.repeat.split(':');
+    rep.add(new Option(`Каждые ${n} ${unit === 'day' ? 'дн' : unit === 'week' ? 'нед' : 'мес'}`, t.repeat));
+    rep.lastChild.dataset.custom = '1';
+  }
+  rep.value = t?.repeat || '';
   const p = t ? t.p : 5;
   $$('#pgrid button').forEach(b => b.classList.toggle('on', +b.textContent === p));
 
@@ -944,7 +1028,7 @@ async function saveForm(){
   if(!title){ toast('Введите название'); return; }
   const t = formState.task;
   const due = formState.dueControl.getDate();
-  const body = { title, priority: +($('#pgrid button.on')?.textContent || 5), note: $('#taskNote').value.trim() };
+  const body = { title, priority: +($('#pgrid button.on')?.textContent || 5), note: $('#taskNote').value.trim(), repeat: $('#taskRepeat').value || null };
   if(!t || formState.dueTouched) Object.assign(body, { dueAt: due ? fromWall(due) : null, hasTime: formState.dueControl.getHasTime() });
   // напоминания «за N» сдвигаются вместе со сроком
   const rems = formState.getPendingReminders().map(r => (formState.dueTouched && due && r.offset != null)
@@ -1052,7 +1136,21 @@ const MONTHS = ['Январь','Февраль','Март','Апрель','Ма�
                 'Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 let calOffset = 0;
 
+function showDay(date){
+  calDay = date;
+  let box = $('#calList');
+  if(!box){
+    box = Object.assign(document.createElement('div'), { id: 'calList' });
+    $('#calGrid').after(box);
+  }
+  const list = state.tasks.filter(t => t.due && +startOfDay(t.due) === +date);
+  box.innerHTML = `<div class="sec">${date.getDate()}.${String(date.getMonth() + 1).padStart(2, '0')}<span class="n">${list.length}</span></div>`;
+  plainList(box, list);
+}
+let calDay = null;
+
 function renderCalendar(){
+  if(calDay) showDay(calDay);
   const grid = $('#calGrid');
   grid.innerHTML = '';
   const base = nowTz();
@@ -1087,6 +1185,7 @@ function renderCalendar(){
     if(day === today.getDate() && m === today.getMonth() && y === today.getFullYear())
       el.classList.add('today');
     if(busy.has(day)) el.classList.add('busy');
+    el.addEventListener('click', () => showDay(new Date(y, m, day)));
     grid.appendChild(el);
   }
 }

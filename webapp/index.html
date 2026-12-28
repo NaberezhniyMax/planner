@@ -50,6 +50,8 @@
           </div>
         </div>
       </div>
+      <input id="search" class="in" type="search" placeholder="Поиск по задачам и архиву">
+      <div class="chips" id="viewChips"><button class="chip" data-v="today">Сегодня</button><button class="chip" data-v="week">Неделя</button><button class="chip on" data-v="all">Все</button></div>
       <div id="taskList"></div>
     </section>
 
@@ -65,6 +67,9 @@
 
       <p class="label">срок</p>
       <div id="dueSlot"></div>
+
+      <p class="label">повтор</p>
+      <select id="taskRepeat" class="in"><option value="">Без повтора</option><option value="day:1">Каждый день</option><option value="week:1">Каждую неделю</option><option value="month:1">Каждый месяц</option></select>
 
       <p class="label">напомнить за</p>
       <div id="remSlot"></div>

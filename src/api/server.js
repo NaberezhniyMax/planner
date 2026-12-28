@@ -1,3 +1,4 @@
+import { statsView } from '../bot/menu.js';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { InputFile } from 'grammy';
@@ -22,11 +23,13 @@ export function verifyInitData(initData, token, now = Date.now()) {
 const id = z.coerce.number().int().positive();
 const version = z.number().int();
 const Patch = z.object({
+  repeat: z.string().regex(/^(day|week|month):[1-9]\d?$/).nullable().optional(),
   version, title: z.string().trim().min(1).max(1000).optional(), note: z.string().max(2000).optional(),
   priority: z.number().int().min(1).max(10).optional(), due: z.string().max(100).optional(),
   dueAt: z.number().int().positive().nullable().optional(), hasTime: z.boolean().optional(),
 });
-const New = Patch.omit({ version: true, due: true }).required({ title: true });
+const New = Patch.omit({
+  repeat: z.string().regex(/^(day|week|month):[1-9]\d?$/).nullable().optional(), version: true, due: true }).required({ title: true });
 const Settings = z.object({
   tz: z.string().refine((v) => IANAZone.isValidZone(v)).optional(),
   priority: z.number().int().min(1).max(10).optional(),
@@ -94,7 +97,7 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
       if (!p.title || p.error) fail(400, 'Проверьте дату и текст');
     } else {
       const b = New.parse(req.body);
-      p = { title: b.title, priority: b.priority, dueAt: b.dueAt ?? null, hasTime: !!(b.dueAt && b.hasTime), repeat: null };
+      p = { title: b.title, priority: b.priority, dueAt: b.dueAt ?? null, hasTime: !!(b.dueAt && b.hasTime), repeat: (b.dueAt && b.repeat) || null };
       note = b.note ?? '';
     }
     const taskId = store.create(req.uid, p);
@@ -115,9 +118,23 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
         Object.assign(patch, { due_at: p.dueAt, has_time: +p.hasTime, ...(p.repeat && { repeat: p.repeat }) });
       }
     }
+    if (patch.repeat && !(patch.due_at === undefined ? t.due_at : patch.due_at)) fail(400, 'Для повтора нужен срок');
     if (Object.keys(patch).length) store.update(req.uid, [t.id], patch);
     await sync(req.uid);
     return dto(store.get(req.uid, t.id));
+  });
+  app.post('/api/tasks/:id/restore', async (req) => {
+    const t = store.get(req.uid, id.parse(req.params.id));
+    if (t?.status !== 'done') fail(404, 'Задача не найдена');
+    store.update(req.uid, [t.id], { status: 'active', done_at: null });
+    await sync(req.uid);
+    return {};
+  });
+  app.post('/api/review', async (req) => {
+    if (!ai || !store.user(req.uid).settings.ai) fail(400, 'ИИ выключен в настройках или на сервере');
+    const text = await ai.review(statsView(store, req.uid));
+    if (!text) fail(502, 'ИИ не смог ответить');
+    return { text };
   });
   app.post('/api/tasks/:id/ai', async (req) => {
     const b = z.object({ version, op: z.enum(['prio', 'split', 'due']) }).parse(req.body);
