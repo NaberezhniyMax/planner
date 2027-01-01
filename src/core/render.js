@@ -1,7 +1,7 @@
 // Сортировка, HTML-разметка, разбиение на части и клавиатуры списка. Без обращения к Telegram.
 import { DateTime } from 'luxon';
 
-export const LIMITS = { chars: 3500, tasks: 40, parts: 3, perRow: 8 };
+export const LIMITS = { chars: 3500, tasks: 30, parts: 4, perRow: 8 };
 export const esc = (s) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
 export const btn = (text, data, style) => ({ text, callback_data: data, ...(style && { style }) });
@@ -9,7 +9,6 @@ export const rows = (list, n) => Array.from({ length: Math.ceil(list.length / n)
 
 const SECTIONS = [['over', '<b><u>Просрочено</u></b>'], ['today', '<b>Сегодня</b>'], ['tomorrow', '<b>Завтра</b>'],
   ['week', '<b>Эта неделя</b>'], ['later', '<b>Позже</b>'], ['none', '<b>Без срока</b>']];
-const QUOTED = new Set(['later', 'none']);
 const WD = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
 
 function sectionOf(t, now) {
@@ -50,15 +49,33 @@ export function dueTag(t, now) {
 export function line(t, n, now, compact = true) {
   const title = esc(cut(t.title, 200));
   const repeat = t.repeat ? ' (повтор)' : '';
-  const note = !compact && t.note ? `\n<i>${esc(cut(t.note, 150))}</i>` : '';
-  return `/${n} ${t.priority >= 8 ? `<b>${title}</b>` : title} <code>P${t.priority}</code>${dueTag(t, now)}${repeat}${note}`;
+  const noteLines = (t.note || '').split('\n');
+  const steps = noteLines.filter((l) => /^[☐☑] /.test(l));
+  const text = noteLines.filter((l) => !/^[☐☑] /.test(l)).join('\n').trim();
+  const note = (!compact && text ? `\n<i>${esc(cut(text, 150))}</i>` : '')
+    + steps.slice(0, 15).map((l) => `\n${esc(cut(l, 100))}`).join('')
+    + (steps.length > 15 ? `\nЕще шагов: ${steps.length - 15}` : '');
+  const dot = /[.!?…]$/.test(title) ? '' : '.';
+  let due = '';
+  if (t.due_at) {
+    const d = DateTime.fromMillis(t.due_at, { zone: now.zone });
+    const label = d.toFormat(d.year === now.year ? 'dd.MM' : 'dd.MM.yyyy') + (t.has_time ? d.toFormat(' HH:mm') : '');
+    due = ` До: <tg-time unix="${Math.floor(t.due_at / 1000)}">${label}</tg-time>.`;
+  }
+  return `${n}: ${t.priority >= 8 ? `<b>${title}</b>` : title}${dot}${due} Приоритет ${t.priority}${repeat}${note}`;
+}
+
+// задача вместе с шагами в своем блоке; длинный блок сворачивается
+export function block(t, n, now, compact) {
+  const body = line(t, n, now, compact);
+  return `<blockquote${body.split('\n').length > 5 ? ' expandable' : ''}>${body}</blockquote>`;
 }
 
 const visible = (html) => html.replace(/<[^>]+>/g, '').length;
 
 export function renderList({ tasks, done = [], now, settings }) {
   const sorted = sortTasks(tasks, now, settings.sort);
-  const items = sorted.map((t, i) => ({ id: t.id, num: i + 1, section: t.section, text: line(t, i + 1, now, settings.compact) }));
+  const items = sorted.map((t, i) => ({ id: t.id, num: i + 1, section: t.section, text: block(t, i + 1, now, settings.compact) }));
   const parts = [[]];
   let size = 0;
   for (const it of items) {
@@ -77,7 +94,7 @@ export function renderList({ tasks, done = [], now, settings }) {
       if (!list.length) continue;
       const body = `${head}${seen.has(key) ? ' (продолжение)' : ''}\n${list.map((x) => x.text).join('\n')}`;
       seen.add(key);
-      blocks.push(QUOTED.has(key) ? `<blockquote expandable>${body}</blockquote>` : body);
+      blocks.push(body);
     }
     return { blocks, ids: part.map((x) => x.id), nums: part.map((x) => x.num), items: part };
   });
@@ -87,7 +104,6 @@ export function renderList({ tasks, done = [], now, settings }) {
     last.blocks.push(`<blockquote expandable><b>Выполнено сегодня: ${done.length}</b>\n${done.slice(-5).map((t) => `<s>${esc(cut(t.title, 60))}</s>`).join('\n')}</blockquote>`);
   }
   if (!items.length) out[0].blocks.push('Задач нет.');
-  last.blocks.push('<code>+ 8 сделать дз пт</code>');
   return {
     order: items.map((x) => x.id),
     parts: out.map((p) => ({

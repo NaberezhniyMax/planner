@@ -5,7 +5,7 @@ import { encrypt, decrypt } from '../db/crypto.js';
 
 export const DEFAULTS = {
   endOfDay: '23:59', priority: 5, reminders: [], quiet: null, digest: null,
-  review: '21:00', weekly: true, sort: 'date', compact: true, deleteMsgs: true, ai: false,
+  review: '21:00', weekly: true, sort: 'date', compact: true, deleteMsgs: true, ai: false, plain: true,
 };
 const DAY = 86400000;
 
@@ -147,7 +147,7 @@ export function createStore(db, masterKey, now = Date.now) {
         .run(tz ?? u.tz, JSON.stringify({ ...u.settings, ...settings }), JSON.stringify({ ...u.ui, ...ui }), uid);
     },
     wipe(uid) {
-      for (const t of ['bot_messages', 'render_map', 'undo']) q(`DELETE FROM ${t} WHERE user_id=?`).run(uid);
+      for (const t of ['bot_messages', 'render_map', 'undo', 'sessions', 'logins']) q(`DELETE FROM ${t} WHERE user_id=?`).run(uid);
       q('DELETE FROM users WHERE id=?').run(uid);
     },
     users: () => q('SELECT id FROM users').all().map((r) => r.id),

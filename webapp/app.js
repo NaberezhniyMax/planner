@@ -70,10 +70,18 @@ function fromWall(d){
 }
 function nowTz(){ return toWall(Date.now()); }
 
+const TOKEN_KEY = 'planner-token', LOGIN_KEY = 'planner-login';
+const store = {
+  get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
+  set(k, v){ try{ v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); }catch(e){} }
+};
+const authHeader = () => inTg ? 'tma ' + tg.initData : 'Bearer ' + (store.get(TOKEN_KEY) || '-');
+
 async function api(path, method = 'GET', body){
   const res = await fetch('api/' + path, { method, body: body && JSON.stringify(body),
-    headers: { authorization: 'tma ' + (tg?.initData || ''), ...(body && { 'content-type':'application/json' }) } });
+    headers: { authorization: authHeader(), ...(body && { 'content-type':'application/json' }) } });
   const data = await res.json();
+  if(res.status === 401 && !inTg) showLogin();
   if(!res.ok) throw new Error(data.error || 'Ошибка сервера');
   return data;
 }
@@ -83,7 +91,8 @@ const toTask = (t, status) => ({ ...t, status, p: t.priority,
 const offsetLabel = o => o === null ? '' : o === -1 ? 'Утром' : o % 1440 === 0 ? o / 1440 + ' дн' : o % 60 === 0 ? o / 60 + ' ч' : o + ' мин';
 
 async function refresh(){
-  const [list, archive] = await Promise.all([api('tasks?view=all'), api('archive')]);
+  const [list, archive, settings] = await Promise.all([api('tasks?view=all'), api('archive'), api('settings')]);
+  state.settings = settings;
   state.tz = list.tz;
   state.tasks = [...list.tasks.map(t => toTask(t, 'active')), ...archive.tasks.map(t => toTask(t, 'done'))];
   if(currentView !== 'task'){
@@ -113,7 +122,7 @@ function themePref(){
   try{ return localStorage.getItem(THEME_KEY) || 'auto'; }catch(e){ return 'auto'; }
 }
 function resolveTheme(pref){
-  return (pref === 'dark' || pref === 'light') ? pref : ((tg?.colorScheme ? tg.colorScheme === 'dark' : mqDark.matches) ? 'dark' : 'light');
+  return (pref === 'dark' || pref === 'light') ? pref : ((inTg ? tg.colorScheme === 'dark' : mqDark.matches) ? 'dark' : 'light');
 }
 function applyTheme(pref, persist = true){
   if(persist) try{ localStorage.setItem(THEME_KEY, pref); }catch(e){}
@@ -156,13 +165,14 @@ function sectionOf(t, now = nowTz()){
   if(dd <= 7) return 'week';
   return 'later';
 }
+function dueLabel(t, now){
+  const d = t.due;
+  return pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + (d.getFullYear() !== now.getFullYear() ? '.' + d.getFullYear() : '')
+    + (t.hasTime ? ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) : '');
+}
 function metaFor(t, now = nowTz()){
   if(t.status === 'done') return t.doneAt ? fmtDateTime(t.doneAt, now) : '';
-  if(!t.due) return 'без срока';
-  const sec = sectionOf(t, now);
-  if(sec === 'overdue' || sec === 'today') return fmtRel(t.due, now);
-  return fmtDateShort(t.due, now) +
-    (t.hasTime ? ' ' + pad(t.due.getHours()) + ':' + pad(t.due.getMinutes()) : '');
+  return (t.due ? `До: ${dueLabel(t, now)}. ` : '') + `Приоритет ${t.p}`;
 }
 function groupedActive(now = nowTz()){
   const groups = [];
@@ -170,6 +180,9 @@ function groupedActive(now = nowTz()){
     const items = state.tasks.filter(t => t.status !== 'done' && sectionOf(t, now) === key);
     if(!items.length) continue;
     items.sort((a, b) => {
+      const byDate = state.settings?.sort !== 'priority';
+      const dayOf = t => t.due ? startOfDay(t.due).getTime() : Infinity;
+      if(byDate && dayOf(a) !== dayOf(b)) return dayOf(a) - dayOf(b);
       if(b.p !== a.p) return b.p - a.p;
       const ad = a.due ? a.due.getTime() : Infinity;
       const bd = b.due ? b.due.getTime() : Infinity;
@@ -532,12 +545,15 @@ async function runAi(t, el){
   });
 }
 
+function bestTask(active, now){
+  const urgency = t => { if(!t.due) return 0; const d = (t.due - now) / 864e5; return d < 0 ? 10 : d <= 1 ? 6 : d <= 3 ? 3 : d <= 7 ? 1 : 0; };
+  return [...active].sort((a, b) => b.p + urgency(b) - a.p - urgency(a))[0];
+}
 function summary(active, now){
   const week = addDays(startOfDay(now), -((now.getDay() + 6) % 7));
   const done = state.tasks.filter(t => t.status === 'done' && t.doneAt >= week).length;
   const late = active.filter(t => t.due && t.due < now).length;
-  const urgency = t => { if(!t.due) return 0; const d = (t.due - now) / 864e5; return d < 0 ? 10 : d <= 1 ? 6 : d <= 3 ? 3 : d <= 7 ? 1 : 0; };
-  const best = [...active].sort((a, b) => b.p + urgency(b) - a.p - urgency(a))[0];
+  const best = bestTask(active, now);
   const box = document.createElement('div');
   box.innerHTML = `<div class="sec">За неделю выполнено: ${done}${late ? ` · просрочено: ${late}` : ''}</div>`
     + (best ? `<button class="btn" style="text-align:left">Сейчас: ${esc(best.title)}</button>` : '');
@@ -592,13 +608,20 @@ function taskRow(t, num, done = false){
   li.className = 'task' + (done ? ' done' : '');
   const now = nowTz();
   li.innerHTML = `
-    <span class="num">${num ? '/' + num : ''}</span>
+    <span class="num">${num ? num + ':' : ''}</span>
     <span>
       <span class="title${t.p >= 8 ? ' hi' : ''}">${esc(t.title)}</span>
       <span class="meta${sectionOf(t, now) === 'overdue' ? ' alarm' : ''}">${esc(metaFor(t, now))}${t.repeat && !done ? ' · повтор' : ''}${stepsOf(t).length ? ` · ${stepsOf(t).filter(x => x.l[0] === '☑').length}/${stepsOf(t).length}` : ''}</span>
     </span>
-    <span class="prio">${ticks(t.p)}</span>`;
-  li.addEventListener('click', () => done ? openDone(t) : openSheet(t));
+    <span class="prio">${ticks(t.p)}</span>
+    ${stepsOf(t).length ? `<span class="subs">${stepsOf(t).map(({ l, i }) => `<button type="button" data-sub="${i}"${done ? ' disabled' : ''}>${esc(l)}</button>`).join('')}</span>` : ''}`;
+  li.addEventListener('click', e => {
+    const sub = e.target.closest('[data-sub]');
+    if(!sub) return done ? openDone(t) : openSheet(t);
+    const lines = t.note.split('\n'), i = +sub.dataset.sub;
+    lines[i] = (lines[i][0] === '☐' ? '☑' : '☐') + lines[i].slice(1);
+    act(() => api(`tasks/${t.id}`, 'PATCH', { version: t.version, note: lines.join('\n') }));
+  });
   return li;
 }
 let listView = 'all';
@@ -637,7 +660,7 @@ function renderList(){
     return;
   }
   if(!active.length){
-    root.innerHTML = '<p class="empty">Пусто. Добавьте задачу строкой <code>+ сделать дз до пятницы</code>.</p>';
+    root.innerHTML = '<p class="empty">Пусто. Добавьте задачу строкой <code>сделать дз до пятницы</code>.</p>';
   } else {
     root.appendChild(summary(active, now));
     groups.forEach(all => {
@@ -679,10 +702,10 @@ function sheetMainHTML(t){
   return `
     <div class="sheet-handle"></div>
     <div class="sheet-head">
-      <span class="num">/${numOf(t)}</span>
+      <span class="num">${numOf(t) ? numOf(t) + ':' : ''}</span>
       <span class="title">${esc(t.title)}</span>
     </div>
-    <div class="sheet-meta">P${t.p} · ${esc(metaFor(t, now))}</div>
+    <div class="sheet-meta">${esc(metaFor(t, now))}</div>
     <div class="sheet-actions">
       ${stepsHTML(t)}
       <button class="btn ok" data-action="done">Выполнено</button>
@@ -694,6 +717,7 @@ function sheetMainHTML(t){
         <button class="btn" data-action="priority">Приоритет</button>
         <button class="btn" data-action="edit">Изменить</button>
       </div>
+      ${t.due ? '<button class="btn" data-action="ics">В календарь (.ics в чат)</button>' : ''}
       <button class="btn danger" data-action="delete">Удалить</button>
     </div>`;
 }
@@ -777,15 +801,16 @@ sheet.addEventListener('click', e => {
   if(!el) return;
   const t = sheetTask;
   if(!t) return;
-  const act = el.dataset.action;
+  const action = el.dataset.action;
 
-  if(act === 'back'){ openSheet(t, 'main'); return; }
-  if(act === 'done'){ sheet.close(); completeTask(t); return; }
-  if(act === 'delete'){ sheet.close(); deleteTask(t); return; }
-  if(act === 'edit'){ sheet.close(); openTask(t); return; }
-  if(act === 'postpone'){ openSheet(t, 'postpone'); return; }
-  if(act === 'remind'){ openSheet(t, 'remind'); return; }
-  if(act === 'priority'){ openSheet(t, 'priority'); return; }
+  if(action === 'back'){ openSheet(t, 'main'); return; }
+  if(action === 'ics'){ sheet.close(); send('export', 'POST', { format:'ics', taskId: t.id }, 'Файл отправлен в чат').catch(err => toast(err.message)); return; }
+  if(action === 'done'){ sheet.close(); completeTask(t); return; }
+  if(action === 'delete'){ sheet.close(); deleteTask(t); return; }
+  if(action === 'edit'){ sheet.close(); openTask(t); return; }
+  if(action === 'postpone'){ openSheet(t, 'postpone'); return; }
+  if(action === 'remind'){ openSheet(t, 'remind'); return; }
+  if(action === 'priority'){ openSheet(t, 'priority'); return; }
   if(el.dataset.priority){
     sheet.close();
     const priority = +el.dataset.priority;
@@ -1025,7 +1050,7 @@ function openTask(t){
     getPendingReminders: () => pendingReminders
   };
 
-  go('task', { title: t ? 'Задача' : 'Новая задача', count: t ? '/' + numOf(t) : '' });
+  go('task', { title: t ? 'Задача' : 'Новая задача', count: t && numOf(t) ? '№' + numOf(t) : '' });
 }
 
 async function saveForm(){
@@ -1057,7 +1082,7 @@ let glossTimer;
 function updateGloss(){
   clearTimeout(glossTimer);
   const text = cmd.value.trim();
-  if(!text){ gloss.classList.remove('on'); return; }
+  if(!text || text.startsWith('/')){ gloss.classList.remove('on'); return; }
   glossTimer = setTimeout(async () => {
     const p = await api('parse', 'POST', { text }).catch(() => null);
     if(!p || text !== cmd.value.trim()) return;
@@ -1075,16 +1100,49 @@ $('#cmdForm').addEventListener('submit', async e => {
   e.preventDefault();
   const text = cmd.value.trim();
   if(!text) return;
+  if(text.startsWith('/')){ if(await runCommand(text)){ cmd.value = ''; cmd.blur(); } return; }
   if(await act(() => api('tasks', 'POST', { text }), 'Записано')){
     cmd.value = ''; gloss.classList.remove('on'); cmd.blur();
   }
 });
+async function runCommand(text){
+  const [head, ...rest] = text.split(/\s+/);
+  const open = { '/menu':'settings', '/archive':'archive' }[head];
+  if(open){ go(open); return true; }
+  if(head === '/help'){ openHelp(false); return true; }
+  if(head === '/stats'){ openStats(); return true; }
+  if(head === '/today' || head === '/week' || head === '/tasks'){
+    listView = head === '/tasks' ? 'all' : head.slice(1);
+    tagFilter = rest[0]?.toLowerCase() || null;
+    $$('#viewChips button').forEach(b => b.classList.toggle('on', b.dataset.v === listView));
+    renderList(); return true;
+  }
+  if(head === '/next'){
+    const best = bestTask(activeFlat(), nowTz());
+    best ? openSheet(best) : toast('Задач нет');
+    return true;
+  }
+  const one = !rest.length && head.match(/^\/(\d+)$/);
+  if(one){
+    const t = state.tasks.find(x => x.status === 'active' && x.num === +one[1]);
+    t ? openSheet(t) : toast('Нет задачи с таким номером');
+    return !!t;
+  }
+  try{
+    const res = await api('command', 'POST', { text });
+    await refresh();
+    toast(res.message, res.undoId && (() => act(() => api('undo', 'POST', { undoId: res.undoId }))));
+    return true;
+  }catch(e){ toast(e.message); return false; }
+}
 const FAQ = [
-  ['Как добавить задачу?', 'Напишите в строку «купить билеты завтра в 18» и нажмите ↑. В чате с ботом начинайте с «+».'],
+  ['Как добавить задачу?', 'Напишите в строку «купить билеты завтра в 18» и нажмите ↑. В чате «+» не обязателен, это настраивается.'],
   ['Приоритет и теги', 'Число 1-10 в начале или !8 задают приоритет. Слова вида #физика становятся тегами.'],
   ['Сроки и повторы', 'Понимаются «завтра», «пт 18:00», «через 2 дня», «каждую неделю».'],
   ['Функции ИИ', 'Включите ИИ в настройках. В карточке задачи: приоритет, шаги, срок. В статистике: обзор недели. Текст уходит в Gemini.'],
   ['Шаги задачи', 'В карточке: + добавить, ✎ переименовать, × удалить, нажатие на шаг отмечает его.'],
+  ['Команды', '/3 done, /3 del, /3 p 8, /3 до пт, /3 text ..., /3 rem 1ч, /1,4 done, /undo, /today, /week, /next, /stats.'],
+  ['Как добавить на экран «Домой»?', 'Откройте адрес приложения в обычном браузере, не внутри Telegram: ' + esc(location.origin + location.pathname) + '<br><br><b>Android (Chrome):</b> меню ⋮, затем «Установить приложение» или «Добавить на главный экран».<br><br><b>iPhone, iPad (Safari):</b> кнопка «Поделиться», затем «На экран Домой» и «Добавить».<br><br>После установки откройте значок и нажмите «Войти через Telegram».'],
   ['Архив', 'Хранит выполненное за 30 дней. Задачу можно вернуть или удалить.']
 ];
 function openHelp(create){
@@ -1116,23 +1174,28 @@ const SETTINGS = [
   ['sort','Сортировка в чате', ['date','priority'], { date:'по сроку', priority:'по приоритету' }],
   ['compact','Компактный список', [true,false]],
   ['deleteMsgs','Удалять мои сообщения', [true,false]],
+  ['plain','Добавлять в чате без «+»', [true,false]],
+  ['reminders','Напоминания для новых задач', [[],[10],[60],[1440],[10,60],[10,1440],[60,1440],[10,60,1440]]],
   ['ai','ИИ (текст уходит третьей стороне)', [false,true]]
 ];
 async function renderSettings(){
   state.settings ??= await api('settings');
-  const show = (v, names) => esc(names?.[v] ?? (v === true ? 'вкл' : v === false ? 'выкл' : v ?? 'нет'));
+  const show = (v, names) => esc(Array.isArray(v) ? v.map(offsetLabel).join(', ') || 'нет'
+    : names?.[v] ?? (v === true ? 'вкл' : v === false ? 'выкл' : v ?? 'нет'));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   $('.settings').replaceChildren(...SETTINGS.map(([key, label, opts, names]) => {
     const li = document.createElement('li');
-    const v = state.settings[key];
+    let v = state.settings[key];
+    if(Array.isArray(v)) v = [...v].sort((a, b) => a - b);
     let list = key === 'tz' ? (Intl.supportedValuesOf?.('timeZone') || opts) : opts;
-    if(!list.includes(v)) list = [v, ...list];
-    li.innerHTML = `<span>${label}</span><select>${list.map((o, i) => `<option value="${i}"${o === v ? ' selected' : ''}>${show(o, names)}</option>`).join('')}</select>`;
+    if(!list.some(o => same(o, v))) list = [v, ...list];
+    li.innerHTML = `<span>${label}</span><select>${list.map((o, i) => `<option value="${i}"${same(o, v) ? ' selected' : ''}>${show(o, names)}</option>`).join('')}</select>`;
     li.lastChild.onchange = async e => {
       try{ state.settings = await api('settings', 'PATCH', { [key]: list[+e.target.value] }); await refresh(); toast('Сохранено'); }
       catch(err){ toast(err.message); renderSettings(); }
     };
     return li;
-  }), ...ACTIONS.map(([label, value, run]) => {
+  }), ...ACTIONS.filter(a => !(inTg && a[0] === 'Выйти')).map(([label, value, run]) => {
     const li = document.createElement('li');
     li.innerHTML = `<span>${label}</span><button>${value}</button>`;
     li.lastChild.disabled = !run;
@@ -1160,7 +1223,14 @@ const ACTIONS = [
   ['Файл календаря', '.ics в чат', () => send('export', 'POST', { format:'ics' }, 'Файл отправлен в чат')],
   ['Экспорт JSON', 'в чат', () => send('export', 'POST', { format:'json' }, 'Файл отправлен в чат')],
   ['Импорт JSON', 'выбрать файл', importFile],
-  ['Язык', 'русский']
+  ['Архив за неделю', 'в чат', () => send('export', 'POST', { format:'json', days: 7 }, 'Файл отправлен в чат')],
+  ['Архив за месяц', 'в чат', () => send('export', 'POST', { format:'json', days: 30 }, 'Файл отправлен в чат')],
+  ['Удалить все данные', 'удалить', async () => {
+    openSheetWith(`<div class="sheet-title">Удалить все задачи и настройки без восстановления?</div><button class="btn danger" id="wipeYes">Да, удалить</button>`);
+    $('#wipeYes').onclick = () => { sheet.close(); api('wipe', 'POST', { confirm: true }).then(() => { store.set(TOKEN_KEY, null); inTg ? tg.close() : location.reload(); }).catch(e => toast(e.message)); };
+  }],
+  ['Язык', 'русский'],
+  ['Выйти', 'выйти', async () => { await api('auth/logout', 'POST', {}); store.set(TOKEN_KEY, null); location.reload(); }]
 ];
 
 /* ───────────────────────── календарь ───────────────────────── */
@@ -1328,13 +1398,65 @@ if(inTg){
   tg.MainButton.onClick(saveForm);
   tg.onEvent('themeChanged', () => applyTheme(themePref(), false));
 }
-refresh().catch(e => toast(e.message));
+
+/* ───────────────────────── вход вне Telegram ───────────────────────── */
+let pollTimer;
+function showLogin(){
+  $('#login').hidden = false;
+  if(sheet.open) sheet.close();
+  const saved = JSON.parse(store.get(LOGIN_KEY) || 'null');
+  if(saved) waitLogin(saved);
+}
+function waitLogin(login){
+  clearTimeout(pollTimer);
+  $('#loginBtn').hidden = true;
+  $('#loginWait').hidden = false;
+  $('#loginCode').textContent = login.code.slice(0, 4) + '-' + login.code.slice(4);
+  $('#loginLink').href = login.link;
+  const poll = async () => {
+    clearTimeout(pollTimer);
+    const res = await api('auth/poll', 'POST', { secret: login.secret }).catch(() => ({}));
+    if(res.token){ store.set(TOKEN_KEY, res.token); store.set(LOGIN_KEY, null); location.reload(); return; }
+    if(res.expired){
+      store.set(LOGIN_KEY, null);
+      $('#loginBtn').hidden = false; $('#loginWait').hidden = true;
+      $('#loginText').textContent = 'Код устарел или вход отменен. Попробуйте еще раз.';
+      return;
+    }
+    pollTimer = setTimeout(poll, 2000);
+  };
+  waitLogin.poll = poll;
+  pollTimer = setTimeout(poll, 2000);
+}
+$('#loginBtn').addEventListener('click', async () => {
+  try{
+    const login = await api('auth/start', 'POST', {});
+    store.set(LOGIN_KEY, JSON.stringify(login));
+    waitLogin(login);
+  }catch(e){ $('#loginText').textContent = e.message; }
+});
+document.addEventListener('visibilitychange', () => { if(!document.hidden && !$('#login').hidden && !$('#loginWait').hidden) waitLogin.poll(); });
+
+/* ───────────────────────── установка (PWA) ───────────────────────── */
+if(!inTg){
+  if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  $('#iosHint').hidden = !!standalone || !/iphone|ipad|ipod/i.test(navigator.userAgent);
+  addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    $('#installBtn').hidden = false;
+    $('#installBtn').onclick = () => { e.prompt(); $('#installBtn').hidden = true; };
+  });
+}
+const signedIn = inTg || !!store.get(TOKEN_KEY);
+if(signedIn) refresh().catch(e => toast(e.message));
+else showLogin();
 
 /* изменения из чата: EventSource не умеет заголовки, читаем поток через fetch */
 async function listen(){
   try{
-    const res = await fetch('api/events', { headers: { authorization: 'tma ' + (tg?.initData || '') } });
-    if(res.status === 401) return;
+    const res = await fetch('api/events', { headers: { authorization: authHeader() } });
+    if(res.status === 401){ if(!inTg) showLogin(); return; }
     const reader = res.body.getReader();
     for(;;){
       const { done, value } = await reader.read();
@@ -1344,5 +1466,5 @@ async function listen(){
   }catch(e){ /* переподключимся */ }
   setTimeout(listen, 3000);
 }
-listen();
-document.addEventListener('visibilitychange', () => { if(!document.hidden && !sheet.open) refresh().catch(() => {}); });
+if(signedIn) listen();
+document.addEventListener('visibilitychange', () => { if(signedIn && !document.hidden && !sheet.open) refresh().catch(() => {}); });

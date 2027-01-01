@@ -49,7 +49,7 @@ test('добавление: одна задача, один список, тек
   const e = setup();
   await e.say('+ 10 сделать секретное дз до пятницы');
   assert.equal(e.main().length, 1);
-  assert.match(e.main()[0].text, /\/1 <b>сделать секретное дз<\/b> <code>P10<\/code> <tg-time unix="\d+">пт<\/tg-time>/);
+  assert.match(e.main()[0].text, /1: <b>сделать секретное дз<\/b>\. До: <tg-time unix="\d+">25\.12<\/tg-time>\. Приоритет 10/);
   e.db.pragma('wal_checkpoint(TRUNCATE)');
   for (const f of [e.path, `${e.path}-wal`]) if (existsSync(f)) assert.ok(!readFileSync(f).includes('секретное'));
   e.close();
@@ -66,7 +66,7 @@ test('100 задач делятся на части без потерь', async 
   const e = setup();
   await e.say(Array.from({ length: 100 }, (_, i) => `+ задача номер ${i + 1} завтра`).join('\n'));
   const parts = e.main();
-  assert.equal(parts.length, 3);
+  assert.equal(parts.length, 4);
   const nums = parts.flatMap((p) => buttons(p).map((b) => +b.text));
   assert.deepEqual(nums, Array.from({ length: 100 }, (_, i) => i + 1));
   for (const p of parts) { assert.ok(p.text.replace(/<[^>]+>/g, '').length <= 4096); assert.ok(buttons(p).length <= 40); }
@@ -162,7 +162,7 @@ test('карточка задачи меняет список; /undo отмен�
   await e.say('/1');
   const card = [...e.msgs].find(([, m]) => m.markup?.inline_keyboard[0][0].text === 'Выполнено')[0];
   await e.press(`t:${id}:p:9`, card);
-  assert.match(e.main()[0].text, /P9/);
+  assert.match(e.main()[0].text, /Приоритет 9/);
   e.store.undo(7);
   e.store.undo(7);
   assert.equal(e.tasks().length, 0);
@@ -201,5 +201,30 @@ test('шаги, вечерний разбор и пересланное', async 
   await e.press('rv:move');
   assert.equal(e.tasks()[0].due_at - due, 86400000);
   await e.press('fw', 555);
+  e.close();
+});
+
+test('без «+» задача добавляется по умолчанию, настройку можно выключить', async () => {
+  const e = setup();
+  await e.say('насрать на пол 08.01');
+  await e.say('вторая\n+ 8 третья');
+  assert.deepEqual(e.tasks().map((t) => t.title).sort(), ['вторая', 'насрать на пол', 'третья']);
+  assert.match(e.main()[0].text, /насрать на пол\. До: <tg-time unix="\d+">08\.01\.2027<\/tg-time>\. Приоритет 5/);
+  e.store.setUser(7, { settings: { plain: false } });
+  await e.say('просто текст');
+  assert.equal(e.tasks().length, 3);
+  e.close();
+});
+
+test('каждая задача с шагами в отдельном блоке', async () => {
+  const e = setup();
+  await e.say('первая');
+  await e.say('вторая');
+  const id = e.tasks().find((t) => t.title === 'первая').id;
+  e.store.update(7, [id], { note: '☐ шаг один\n☑ шаг два' });
+  await e.chat.sync(7);
+  const { text } = e.main()[0];
+  assert.equal(text.match(/<blockquote>/g).length, 2);
+  assert.match(text, /первая\. Приоритет 5\n☐ шаг один\n☑ шаг два<\/blockquote>/);
   e.close();
 });

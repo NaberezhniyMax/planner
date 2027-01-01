@@ -6,6 +6,7 @@ import { btn, esc, cut, dueTag } from '../core/render.js';
 import { actionKeyboard, stepsOf } from './keyboards.js';
 import { exportJson, buildIcs } from '../core/export.js';
 import { createChat } from './chat.js';
+import { createAuth } from '../core/auth.js';
 import { HELP, menuPage, applySetting, periodView, nextView, statsView, tagView } from './menu.js';
 
 const SELECT_MS = 45000;
@@ -18,6 +19,8 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
   bot.api.config.use(autoRetry());
   const chat = createChat(bot.api, store, { debounce });
   const q = (sql) => store.db.prepare(sql);
+  const help = webappUrl ? `${HELP}\n\nАдрес приложения: ${esc(webappUrl)}` : HELP;
+  const auth = createAuth(store);
 
   const nowIn = (uid) => DateTime.fromMillis(store.now(), { zone: store.user(uid).tz });
   const parseFor = (uid, text) => { const u = store.user(uid); return parse(text, store.now(), u.tz, u.settings); };
@@ -148,6 +151,13 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
     chat.bump(uid);
   }
 
+  // без «+» каждая непустая строка это задача, иначе только строки с «+»
+  function taskLines(uid, text) {
+    const { plain } = store.user(uid).settings;
+    return text.split('\n').map((l) => l.trim()).filter((l) => plain || l.startsWith('+'))
+      .map((l) => l.replace(/^\+/, '').trim()).filter(Boolean);
+  }
+
   // ---------- действия ----------
   function quickDue(uid, task, arg) {
     const now = nowIn(uid);
@@ -263,6 +273,14 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
     await chat.sync(uid);
   });
 
+  bot.callbackQuery(/^lg:([yn]):([A-F0-9]{8})$/, async (ctx) => {
+    const uid = ctx.from.id;
+    const [, answer, code] = ctx.match;
+    const ok = answer === 'y' ? auth.approve(code, uid) : auth.deny(code);
+    await toast(ctx, !ok ? 'Код устарел' : answer === 'y' ? 'Готово, вернитесь в приложение' : 'Вход отменен');
+    await chat.drop(uid, ctx.callbackQuery.message.message_id);
+  });
+
   bot.callbackQuery(/^u:(\d+)$/, async (ctx) => {
     const ok = store.undo(ctx.from.id, +ctx.match[1]);
     await toast(ctx, ok ? 'Отменено' : 'Уже нельзя отменить');
@@ -305,7 +323,7 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
     }
     if (page === 'close') return chat.drop(uid, mid);
     if (page === 'tasks') { await chat.drop(uid, mid); return chat.sync(uid, { bump: true }); }
-    if (page === 'help') return ctx.editMessageText(HELP, { parse_mode: 'HTML', reply_markup: { inline_keyboard: [[btn('Назад', 'm:root')]] } });
+    if (page === 'help') return ctx.editMessageText(help, { parse_mode: 'HTML', reply_markup: { inline_keyboard: [[btn('Назад', 'm:root')]] } });
     if (page === 'tzask') {
       const ask = await chat.temp(uid, ASK.tz, null, INPUT_MS / 1000);
       store.setUser(uid, { ui: { input: { type: 'tz', ask, until: store.now() + INPUT_MS } } });
@@ -403,8 +421,20 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
 
     const cmd = text.match(/^\/([a-z]+)(?:@\w+)?/)?.[1];
     if (cmd) {
+      const login = text.match(/^\/start(?:@\w+)?\s+login_([A-F0-9]{8})$/)?.[1];
+      if (login) {
+        if (!auth.pending(login)) await chat.temp(uid, 'Ссылка входа устарела, начните вход в приложении заново', null, 15);
+        else await chat.temp(uid, `<b>Вход в приложение</b>\nКод: <code>${login.slice(0, 4)}-${login.slice(4)}</code>\n\nПодтверждайте, только если вы сами нажали «Войти» и видите этот код на своем экране. Иначе чужое устройство получит доступ к вашим задачам.`,
+          [[btn('Это я, войти', `lg:y:${login}`, 'success'), btn('Отмена', `lg:n:${login}`, 'danger')]], 300);
+        return consume(ctx);
+      }
+      if (cmd === 'logout') {
+        auth.logoutAll(uid);
+        await chat.temp(uid, 'Все приложения отключены', null, 8);
+        return consume(ctx);
+      }
       if (cmd === 'start') {
-        await ctx.reply(HELP, { parse_mode: 'HTML' });
+        await ctx.reply(help, { parse_mode: 'HTML' });
         const p = menuPage(store, uid, 'tz');
         await chat.temp(uid, p.text, p.keyboard, 120);
         return chat.sync(uid, { bump: true });
@@ -433,19 +463,17 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
       }
       else if (cmd === 'archive') { const a = menuPage(store, uid, 'archive'); await chat.temp(uid, a.text, a.keyboard, 60); }
       else if (cmd === 'menu') await openMenu(uid);
-      else if (cmd === 'help') await chat.temp(uid, HELP, [[btn('Закрыть', 'm:close')]], 120);
+      else if (cmd === 'help') await chat.temp(uid, help, [[btn('Закрыть', 'm:close')]], 120);
       else if (cmd === 'undo') await chat.temp(uid, store.undo(uid) ? 'Действие отменено' : 'Нечего отменять', null, 8);
       else await chat.temp(uid, 'Неизвестная команда, смотрите /help', null, 8);
       return consume(ctx);
     }
 
-    if (text.startsWith('+')) {
-      const lines = text.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('+')).map((l) => l.slice(1).trim()).filter(Boolean);
-      return add(ctx, lines);
-    }
+    if (text.startsWith('+')) return add(ctx, taskLines(uid, text));
 
     const input = store.user(uid).ui.input;
     if (input && input.until > store.now()) return pendingInput(ctx, input, text);
+    if (store.user(uid).settings.plain && !text.startsWith('/')) return add(ctx, taskLines(uid, text));
     chat.bump(uid);
   });
 
@@ -455,7 +483,7 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
   bot.on('edited_message:text', async (ctx) => {
     const uid = ctx.from.id;
     const ids = store.bySource(uid, ctx.editedMessage.message_id);
-    const lines = ctx.editedMessage.text.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('+')).map((l) => l.slice(1).trim()).filter(Boolean);
+    const lines = taskLines(uid, ctx.editedMessage.text);
     if (!ids.length || ids.length !== lines.length) return;
     for (const [i, id] of ids.entries()) {
       const p = parseFor(uid, lines[i]);

@@ -12,14 +12,15 @@ const db = openDb(cfg.dbPath, cfg.dbKey);
 const store = createStore(db, cfg.masterKey);
 const ai = createAi(process.env);
 const { bot, chat } = createBot({ token: cfg.token, store, allowed: cfg.allowed, webappUrl: cfg.webappUrl, ai });
-const server = createServer({ store, chat, token: cfg.token, allowed: cfg.allowed, webappUrl: cfg.webappUrl, ai });
+await bot.init(); // имя бота нужно для ссылки входа
+const server = createServer({ store, chat, token: cfg.token, allowed: cfg.allowed, webappUrl: cfg.webappUrl, ai, botName: () => bot.botInfo.username });
 const scheduler = createScheduler(store, chat, ai);
 
 await bot.api.setMyCommands([
   { command: 'tasks', description: 'Список вниз' }, { command: 'today', description: 'Сегодня' },
   { command: 'ai', description: 'Функции ИИ' }, { command: 'next', description: 'Самое важное сейчас' }, { command: 'stats', description: 'Итоги недели' },
   { command: 'week', description: 'Неделя' }, { command: 'menu', description: 'Меню' },
-  { command: 'undo', description: 'Отменить действие' }, { command: 'help', description: 'Помощь' }, { command: 'archive', description: 'Архив' }, { command: 'app', description: 'Приложение' },
+  { command: 'undo', description: 'Отменить действие' }, { command: 'help', description: 'Помощь' }, { command: 'archive', description: 'Архив' }, { command: 'app', description: 'Приложение' }, { command: 'logout', description: 'Выйти из приложения' },
 ]);
 scheduler.start();
 const save = () => { try { backup(db, cfg.masterKey, process.env.BACKUP_DIR || './backups'); } catch (e) { console.error('backup:', e.message); } };

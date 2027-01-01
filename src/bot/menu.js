@@ -1,6 +1,6 @@
 // Меню и временные виды /today, /week.
 import { DateTime, IANAZone } from 'luxon';
-import { btn, rows, sortTasks, line, esc } from '../core/render.js';
+import { btn, rows, sortTasks, block, esc } from '../core/render.js';
 import { DEFAULTS } from '../core/tasks.js';
 
 export const HELP = `<b>Как добавить задачу</b>
@@ -8,7 +8,7 @@ export const HELP = `<b>Как добавить задачу</b>
 <code>+ купить билеты завтра в 18</code>
 <code>+ отчет !8 след пт</code>
 
-Число 1-10 после «+» это приоритет (10 самый высокий). Несколько строк с «+» создают несколько задач.
+Просто напишите задачу, «+» не обязателен (отключается в /menu, тогда нужен «+»). Число 1-10 в начале это приоритет (10 самый высокий). Каждая строка - отдельная задача.
 
 <b>Команды</b>
 /3 - задача номер 3; /3 done, /3 del, /3 p 8, /3 до пт 18:00, /3 text Новый текст, /3 rem 1ч
@@ -17,12 +17,19 @@ export const HELP = `<b>Как добавить задачу</b>
 /ai [номер] - функции ИИ
 /next - самое важное сейчас, /stats - итоги недели
 /tasks #тег - задачи с тегом
+/logout - выйти из приложения на всех устройствах
 
 <b>Частые вопросы</b>
 ИИ: включается в /menu, потом /ai или /ai 3 (приоритет, шаги, срок, обзор).
 Теги: добавьте #слово в название.
 Повторы: «каждую неделю» в тексте задачи.
-Из чужого сообщения: перешлите его боту.`;
+Из чужого сообщения: перешлите его боту.
+
+<b>Приложение на экран «Домой»</b>
+Откройте адрес приложения в обычном браузере, не внутри Telegram.
+Android (Chrome): меню ⋮, затем «Установить приложение» или «Добавить на главный экран».
+iPhone, iPad (Safari): кнопка «Поделиться», затем «На экран Домой» и «Добавить».
+После установки откройте значок и нажмите «Войти через Telegram».`;
 
 const CYCLE = {
   endOfDay: ['18:00', '21:00', '23:59'],
@@ -34,6 +41,7 @@ const CYCLE = {
   sort: ['date', 'priority'],
   compact: [true, false],
   deleteMsgs: [true, false],
+  plain: [true, false],
 };
 export const ZONES = ['Europe/Kyiv', 'Europe/Warsaw', 'Europe/Berlin', 'Europe/London'];
 
@@ -51,6 +59,7 @@ export function menuPage(store, uid, page = 'root') {
       [b(`Вечерний разбор: ${s.review ?? 'выкл'}`, 'cy:review'), b(`Обзор недели: ${onOff(s.weekly)}`, 'cy:weekly')],
       [b(`Сортировка: ${s.sort === 'date' ? 'по сроку' : 'по приоритету'}`, 'cy:sort')],
       [b(`Компактно: ${onOff(s.compact)}`, 'cy:compact'), b(`Удалять мои: ${onOff(s.deleteMsgs)}`, 'cy:deleteMsgs')],
+      [b(`Добавлять без «+»: ${onOff(s.plain)}`, 'cy:plain')],
       [b(`ИИ (текст уходит третьей стороне): ${onOff(s.ai)}`, 'cy:ai')],
       [b('Удалить все данные', 'wipe', 'danger')], [back]] };
   }
@@ -93,7 +102,7 @@ export function periodView(store, uid, period) {
   const all = sortTasks(store.active(uid), now).filter((t) => t.due_at);
   const limit = now.plus({ days: period === 'today' ? 0 : 6 }).endOf('day').toMillis();
   const list = all.filter((t) => t.due_at <= limit);
-  const fmt = (t) => line(t, num.get(t.id) ?? '-', now);
+  const fmt = (t) => block(t, num.get(t.id) ?? '-', now);
   const groups = new Map();
   for (const t of list) {
     const key = t.section === 'over' ? 'Просрочено' : DateTime.fromMillis(t.due_at, { zone: tz }).setLocale('ru').toFormat('cccc, dd.MM');
@@ -120,7 +129,7 @@ export function nextView(store, uid) {
   const best = store.active(uid).sort((a, b) => b.priority + urgency(b) - a.priority - urgency(a) || (a.due_at ?? Infinity) - (b.due_at ?? Infinity))[0];
   if (!best) return { text: 'Задач нет.' };
   const num = store.db.prepare('SELECT num FROM render_map WHERE user_id=? AND task_id=?').get(uid, best.id)?.num;
-  return { text: `<b>Сейчас важнее всего</b>\n${line(best, num ?? '-', DateTime.fromMillis(now, { zone: tz }))}`, id: best.id };
+  return { text: `<b>Сейчас важнее всего</b>\n${block(best, num ?? '-', DateTime.fromMillis(now, { zone: tz }))}`, id: best.id };
 }
 
 export function statsView(store, uid) {
@@ -140,7 +149,7 @@ export function tagView(store, uid, tag) {
   let text = `<b>${esc(tag)}</b>`;
   const list = sortTasks(store.active(uid).filter(has), now);
   for (const t of list) {
-    const row = `\n${line(t, num.get(t.id) ?? '-', now)}`;
+    const row = `\n${block(t, num.get(t.id) ?? '-', now)}`;
     if (text.length + row.length > 3900) return `${text}\n...и другие задачи`;
     text += row;
   }

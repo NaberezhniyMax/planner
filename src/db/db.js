@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS render_map(user_id INTEGER, num INTEGER, task_id INTE
 CREATE TABLE IF NOT EXISTS undo(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, data TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS calendar_tokens(user_id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS processed_updates(update_id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS logins(code TEXT PRIMARY KEY, secret_hash TEXT NOT NULL UNIQUE, user_id INTEGER, expires_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_tasks ON tasks(user_id, status, due_at);
 CREATE INDEX IF NOT EXISTS ix_rem ON reminders(fire_at) WHERE sent_at IS NULL;
 `;

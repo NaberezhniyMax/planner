@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#E9EDEE">
 <title>Планировщик</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Планировщик">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <script>
 (function(){
   try{
@@ -161,3 +168,20 @@
   <button id="toastUndo" hidden>Отменить</button>
 </div>
 
+<div class="login" id="login" hidden>
+  <img src="icons/icon-192.png" alt="" width="96" height="96">
+  <h1>Планировщик</h1>
+  <p id="loginText">Войдите через Telegram, чтобы увидеть свои задачи.</p>
+  <button class="btn primary" id="loginBtn">Войти через Telegram</button>
+  <div id="loginWait" hidden>
+    <p class="login-code" id="loginCode"></p>
+    <a class="btn primary" id="loginLink" target="_blank" rel="noopener">Открыть бота</a>
+    <p>Подтвердите вход в боте, сверив код, и вернитесь сюда.</p>
+  </div>
+  <button class="btn" id="installBtn" hidden>Установить приложение</button>
+  <p class="login-hint" id="iosHint" hidden>iPhone и iPad: в Safari нажмите «Поделиться», затем «На экран Домой». Вход выполните уже из установленного приложения.</p>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

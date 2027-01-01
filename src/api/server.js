@@ -5,7 +5,8 @@ import { InputFile } from 'grammy';
 import Fastify from 'fastify';
 import { DateTime, IANAZone } from 'luxon';
 import { z } from 'zod';
-import { parse } from '../core/parser.js';
+import { parse, parseReminder } from '../core/parser.js';
+import { createAuth } from '../core/auth.js';
 import { exportJson, importJson, buildIcs } from '../core/export.js';
 
 export function verifyInitData(initData, token, now = Date.now()) {
@@ -35,23 +36,31 @@ const Settings = z.object({
   priority: z.number().int().min(1).max(10).optional(),
   endOfDay: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
   sort: z.enum(['date', 'priority']).optional(), compact: z.boolean().optional(), ai: z.boolean().optional(), deleteMsgs: z.boolean().optional(),
+  plain: z.boolean().optional(), reminders: z.array(z.union([z.literal(10), z.literal(60), z.literal(1440)])).max(3).optional(),
   quiet: z.string().regex(/^\d\d-\d\d$/).nullable().optional(),
   review: z.string().regex(/^\d\d:\d\d$/).nullable().optional(), weekly: z.boolean().optional(),
   digest: z.string().regex(/^\d\d:\d\d$/).nullable().optional(),
 }).strict();
-const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const FILES = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/sw.js': 'sw.js', '/manifest.webmanifest': 'manifest.webmanifest',
+  '/icons/icon-192.png': 'icons/icon-192.png', '/icons/icon-512.png': 'icons/icon-512.png', '/icons/maskable-512.png': 'icons/maskable-512.png',
+  '/icons/apple-touch-icon.png': 'icons/apple-touch-icon.png' };
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
+  webmanifest: 'application/manifest+json; charset=utf-8', png: 'image/png' };
 
-export function createServer({ store, chat, token, allowed = [], webappUrl = '', ai = null }) {
+export function createServer({ store, chat, token, allowed = [], webappUrl = '', ai = null, botName = () => '' }) {
   const app = Fastify({ bodyLimit: 16384 });
+  const auth = createAuth(store);
+  const bearer = (req) => (req.headers.authorization ?? '').match(/^Bearer (.+)$/)?.[1];
 
-  for (const [url, [file, type]] of Object.entries(FILES)) {
+  for (const [url, file] of Object.entries(FILES)) {
     const body = readFileSync(new URL(`../../webapp/${file}`, import.meta.url));
-    app.get(url, (req, reply) => reply.type(`${type}; charset=utf-8`).send(body));
+    app.get(url, (req, reply) => reply.type(TYPES[file.split('.').pop()]).header('cache-control', 'no-cache').send(body));
   }
 
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/')) return;
-    const uid = verifyInitData((req.headers.authorization ?? '').replace(/^tma /, ''), token, store.now());
+    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/')) return;
+    const uid = bearer(req) ? auth.verify(bearer(req))
+      : verifyInitData((req.headers.authorization ?? '').replace(/^tma /, ''), token, store.now());
     if (!uid || (allowed.length && !allowed.includes(uid))) return reply.code(401).send({ error: 'Нет доступа' });
     req.uid = uid;
     store.user(uid);
@@ -64,7 +73,7 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
 
   const fail = (code, message) => { throw Object.assign(new Error(message), { statusCode: code }); };
   const sync = (uid) => chat.sync(uid).catch((e) => console.error('sync:', e.message));
-  const parseFor = (uid, text) => { const u = store.user(uid); return parse(text, store.now(), u.tz, u.settings); };
+  const parseFor = (uid, text) => { const u = store.user(uid); return parse(text.trim().replace(/^\+\s*/, ''), store.now(), u.tz, u.settings); };
   const dto = (t) => ({ id: t.id, title: t.title, note: t.note, priority: t.priority, dueAt: t.due_at, hasTime: !!t.has_time,
     repeat: t.repeat, version: t.version, doneAt: t.done_at,
     reminders: store.reminders(t.id).map((r) => ({ at: r.fire_at, offset: r.offset_min })) });
@@ -76,6 +85,60 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
     if (t.version !== ver) fail(409, 'Задача уже изменена');
     return t;
   };
+
+  app.post('/api/auth/start', () => {
+    const login = auth.start();
+    if (!login) fail(429, 'Слишком много попыток, подождите 5 минут');
+    return { ...login, link: `https://t.me/${botName()}?start=login_${login.code}` };
+  });
+  app.post('/api/auth/poll', (req) => {
+    const res = auth.poll(z.object({ secret: z.string().max(100) }).parse(req.body).secret);
+    return res;
+  });
+  app.post('/api/auth/logout', (req) => {
+    if (bearer(req)) auth.logout(bearer(req));
+    return {};
+  });
+
+  // команды чата из строки ввода приложения
+  app.post('/api/command', async (req) => {
+    const { text } = z.object({ text: z.string().max(1100) }).parse(req.body);
+    if (text === '/undo') {
+      if (!store.undo(req.uid)) fail(400, 'Нечего отменять');
+      await sync(req.uid);
+      return { message: 'Действие отменено' };
+    }
+    const m = text.match(/^\/(\d+(?:,\d+)*)\s+([\s\S]+)$/);
+    if (!m) fail(400, 'Не понял команду');
+    const ids = m[1].split(',').map((n) => store.byNum(req.uid, +n)).filter((x) => x && store.get(req.uid, x)?.status === 'active');
+    if (!ids.length) fail(404, 'Нет задачи с таким номером');
+    const [verb, ...tail] = m[2].trim().split(/\s+/);
+    const value = tail.join(' ');
+    let undoId = null;
+    if (verb === 'done') undoId = store.complete(req.uid, ids);
+    else if (verb === 'del') undoId = store.remove(req.uid, ids);
+    else if (verb === 'p' && /^(10|[1-9])$/.test(value)) undoId = store.update(req.uid, ids, { priority: +value });
+    else if (verb === 'text' && value) undoId = store.update(req.uid, [ids[0]], { title: value });
+    else if (verb === 'rem') {
+      const r = parseReminder(value, store.get(req.uid, ids[0]).due_at, store.now(), store.user(req.uid).tz);
+      if (!r || r.fireAt <= store.now()) fail(400, 'Не понял время напоминания');
+      store.addReminder(ids[0], r.fireAt, r.offset);
+    } else {
+      const p = parseFor(req.uid, `x ${m[2].trim()}`);
+      if (!p.dueAt || p.title !== 'x') fail(400, 'Не понял команду');
+      undoId = store.update(req.uid, ids, { due_at: p.dueAt, has_time: +p.hasTime });
+    }
+    await sync(req.uid);
+    return { message: 'Готово', undoId };
+  });
+
+  app.post('/api/wipe', async (req) => {
+    z.object({ confirm: z.literal(true) }).parse(req.body);
+    for (const r of store.db.prepare('SELECT message_id FROM bot_messages WHERE user_id=?').all(req.uid)) await chat.drop(req.uid, r.message_id);
+    store.db.prepare('DELETE FROM calendar_tokens WHERE user_id=?').run(req.uid);
+    store.wipe(req.uid);
+    return {};
+  });
 
   app.get('/api/tasks', (req) => {
     const view = z.enum(['today', 'week', 'all']).catch('all').parse(req.query.view);
@@ -192,9 +255,9 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
 
   const sha = (s) => createHash('sha256').update(s).digest('hex');
   app.post('/api/export', async (req) => {
-    const { format } = z.object({ format: z.enum(['json', 'ics']) }).parse(req.body);
+    const { format, taskId, days } = z.object({ format: z.enum(['json', 'ics']), taskId: id.optional(), days: z.union([z.literal(7), z.literal(30)]).optional() }).parse(req.body);
     const day = DateTime.fromMillis(store.now(), { zone: store.user(req.uid).tz }).toISODate();
-    const body = format === 'ics' ? buildIcs(store, req.uid) : exportJson(store, req.uid);
+    const body = format === 'ics' ? buildIcs(store, req.uid, taskId ?? null) : exportJson(store, req.uid, days ? store.now() - days * store.DAY : null);
     await chat.api.sendDocument(req.uid, new InputFile(Buffer.from(body), format === 'ics' ? 'planner.ics' : `archive_${day}.txt`),
       { reply_markup: { inline_keyboard: [[{ text: 'Удалить из чата', callback_data: 'm:close' }]] } });
     chat.bump(req.uid);
@@ -234,7 +297,9 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
     const stamp = () => JSON.stringify(store.db.prepare('SELECT COUNT(*) c, SUM(version) v, MAX(updated_at) u FROM tasks WHERE user_id=?').get(req.uid));
     let last = stamp();
     res.write(': ok\n\n');
+    const session = bearer(req);
     const timer = setInterval(() => {
+      if (session && !auth.verify(session)) return res.end();
       const next = stamp();
       res.write(next === last ? ': ping\n\n' : 'data: changed\n\n');
       last = next;
