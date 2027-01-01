@@ -130,6 +130,12 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
     await sync(req.uid);
     return {};
   });
+  app.post('/api/tasks/:id/purge', async (req) => {
+    const t = store.get(req.uid, id.parse(req.params.id));
+    if (t?.status !== 'done') fail(404, 'Задача не найдена');
+    store.update(req.uid, [t.id], { status: 'deleted' });
+    return {};
+  });
   app.post('/api/review', async (req) => {
     if (!ai || !store.user(req.uid).settings.ai) fail(400, 'ИИ выключен в настройках или на сервере');
     const text = await ai.review(statsView(store, req.uid));

@@ -570,7 +570,8 @@ function openDone(t){
   sheetTask = t;
   openSheetWith(`<div class="sheet-title">${esc(t.title)}</div>
     <p style="white-space:pre-wrap">${esc(t.note || '')}</p>
-    <button class="btn ok" data-restore="1">Вернуть в активные</button>`);
+    <button class="btn ok" data-restore="1">Вернуть в активные</button>
+    <button class="btn" data-purge="1">Удалить</button>`);
 }
 function openStats(){
   const now = nowTz();
@@ -727,9 +728,14 @@ function openSheet(t, mode = 'main'){
 sheet.addEventListener('close', () => $('#app').classList.remove('modal-open'));
 
 sheet.addEventListener('click', e => {
-  const ctl = e.target.closest('[data-step],[data-del],[data-addstep],[data-ai],[data-rename],[data-restore],[data-review]');
+  const ctl = e.target.closest('[data-step],[data-del],[data-addstep],[data-ai],[data-rename],[data-restore],[data-review],[data-form],[data-purge]');
   if(ctl){
     const t = sheetTask;
+    if(ctl.dataset.form){ sheet.close(); openTask(null); return; }
+    if(ctl.dataset.purge){
+      if(!ctl.dataset.sure){ ctl.dataset.sure = 1; ctl.textContent = 'Точно удалить?'; return; }
+      sheet.close(); act(() => api(`tasks/${t.id}/purge`, 'POST', {}), 'Удалено'); return;
+    }
     if(ctl.dataset.review){
       ctl.disabled = true;
       api('review', 'POST', {}).then(r => { ctl.replaceWith(Object.assign(document.createElement('p'), { textContent: r.text })); })
@@ -1065,14 +1071,38 @@ function updateGloss(){
 }
 cmd.addEventListener('input', updateGloss);
 cmd.addEventListener('focus', updateGloss);
-cmd.addEventListener('keydown', async e => {
+$('#cmdForm').addEventListener('submit', async e => {
+  e.preventDefault();
   const text = cmd.value.trim();
-  if(e.key !== 'Enter' || !text) return;
+  if(!text) return;
   if(await act(() => api('tasks', 'POST', { text }), 'Записано')){
     cmd.value = ''; gloss.classList.remove('on'); cmd.blur();
   }
 });
-$('#newTaskBtn').addEventListener('click', () => openTask(null));
+const FAQ = [
+  ['Как добавить задачу?', 'Напишите в строку «купить билеты завтра в 18» и нажмите ↑. В чате с ботом начинайте с «+».'],
+  ['Приоритет и теги', 'Число 1-10 в начале или !8 задают приоритет. Слова вида #физика становятся тегами.'],
+  ['Сроки и повторы', 'Понимаются «завтра», «пт 18:00», «через 2 дня», «каждую неделю».'],
+  ['Функции ИИ', 'Включите ИИ в настройках. В карточке задачи: приоритет, шаги, срок. В статистике: обзор недели. Текст уходит в Gemini.'],
+  ['Шаги задачи', 'В карточке: + добавить, ✎ переименовать, × удалить, нажатие на шаг отмечает его.'],
+  ['Архив', 'Хранит выполненное за 30 дней. Задачу можно вернуть или удалить.']
+];
+function openHelp(create){
+  openSheetWith(`<div class="sheet-title">${create ? 'Как создать задачу' : 'Справка'}</div>
+    <div class="faq">${(create ? FAQ.slice(0, 3) : FAQ).map(([q, a], i) => `<details${create && !i ? ' open' : ''}><summary>${q}</summary><p>${a}</p></details>`).join('')}</div>
+    ${create ? '<button class="btn ok" data-form="1">Открыть полную форму</button>' : ''}`);
+}
+$('#newTaskBtn').addEventListener('click', () => openHelp(true));
+$('#helpBtn').addEventListener('click', () => openHelp(false));
+$('#searchBtn').addEventListener('click', () => {
+  go('list');
+  const s = $('#search');
+  s.hidden = !s.hidden;
+  if(s.hidden){ s.value = ''; renderList(); } else s.focus();
+});
+sheet.addEventListener('keydown', e => {
+  if(e.key === 'Enter' && e.target.id === 'newStep'){ e.preventDefault(); sheet.querySelector('[data-addstep]').click(); }
+});
 
 /* ───────────────────────── настройки ───────────────────────── */
 const SETTINGS = [
@@ -1090,14 +1120,16 @@ const SETTINGS = [
 ];
 async function renderSettings(){
   state.settings ??= await api('settings');
+  const show = (v, names) => esc(names?.[v] ?? (v === true ? 'вкл' : v === false ? 'выкл' : v ?? 'нет'));
   $('.settings').replaceChildren(...SETTINGS.map(([key, label, opts, names]) => {
     const li = document.createElement('li');
     const v = state.settings[key];
-    li.innerHTML = `<span>${label}</span><button>${esc(names?.[v] ?? (v === true ? 'вкл' : v === false ? 'выкл' : v ?? 'нет'))}</button>`;
-    li.lastChild.onclick = async () => {
-      const next = opts[(opts.indexOf(v) + 1) % opts.length];
-      try{ state.settings = await api('settings', 'PATCH', { [key]: next }); await refresh(); }
-      catch(e){ toast(e.message); }
+    let list = key === 'tz' ? (Intl.supportedValuesOf?.('timeZone') || opts) : opts;
+    if(!list.includes(v)) list = [v, ...list];
+    li.innerHTML = `<span>${label}</span><select>${list.map((o, i) => `<option value="${i}"${o === v ? ' selected' : ''}>${show(o, names)}</option>`).join('')}</select>`;
+    li.lastChild.onchange = async e => {
+      try{ state.settings = await api('settings', 'PATCH', { [key]: list[+e.target.value] }); await refresh(); toast('Сохранено'); }
+      catch(err){ toast(err.message); renderSettings(); }
     };
     return li;
   }), ...ACTIONS.map(([label, value, run]) => {
@@ -1146,17 +1178,26 @@ function showDay(date){
   const list = state.tasks.filter(t => t.due && +startOfDay(t.due) === +date);
   box.innerHTML = `<div class="sec">${date.getDate()}.${String(date.getMonth() + 1).padStart(2, '0')}<span class="n">${list.length}</span></div>`;
   plainList(box, list);
+  const form = document.createElement('form');
+  form.innerHTML = '<input class="in" placeholder="Новая задача на этот день" enterkeyhint="send" maxlength="500"><button class="btn ok">Добавить</button>';
+  form.onsubmit = e => {
+    e.preventDefault();
+    const title = form.firstChild.value.trim();
+    if(title) act(() => api('tasks', 'POST', { title, priority: state.settings?.priority ?? 5, dueAt: fromWall(atTime(date, 23, 59)), hasTime: false }), 'Записано');
+  };
+  box.append(form);
 }
 let calDay = null;
 
 function renderCalendar(){
-  if(calDay) showDay(calDay);
+  showDay(calDay || startOfDay(nowTz()));
   const grid = $('#calGrid');
   grid.innerHTML = '';
   const base = nowTz();
   const d = new Date(base.getFullYear(), base.getMonth() + calOffset, 1);
   const y = d.getFullYear(), m = d.getMonth();
   $('#calMonth').textContent = MONTHS[m] + ' ' + y;
+  $('#calMonth').onclick = () => { calOffset = 0; calDay = null; renderCalendar(); };
 
   ['пн','вт','ср','чт','пт','сб','вс'].forEach(w => {
     const el = document.createElement('div');
@@ -1200,14 +1241,18 @@ function renderArchive(){
     root.innerHTML = '<p class="empty">Пока ничего не выполнено. Отмечайте задачи кнопкой «Выполнено».</p>';
     return;
   }
-  const sec = document.createElement('div');
-  sec.className = 'sec';
-  sec.innerHTML = `Выполнено<span class="n">${done.length}</span>`;
-  root.appendChild(sec);
-  const ul = document.createElement('ul');
-  ul.className = 'tasks';
-  done.forEach(t => ul.appendChild(taskRow(t, null, true)));
-  root.appendChild(ul);
+  const days = new Map();
+  done.forEach(t => {
+    const key = t.doneAt ? `${t.doneAt.getDate()}.${String(t.doneAt.getMonth() + 1).padStart(2, '0')}` : '';
+    days.set(key, [...(days.get(key) || []), t]);
+  });
+  days.forEach((tasks, day) => {
+    const sec = document.createElement('div');
+    sec.className = 'sec';
+    sec.innerHTML = `${day}<span class="n">${tasks.length}</span>`;
+    root.appendChild(sec);
+    plainList(root, tasks);
+  });
 }
 
 /* ───────────────────────── тост ───────────────────────── */

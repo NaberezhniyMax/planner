@@ -30,6 +30,10 @@
       <h1 id="viewTitle">Задачи</h1>
       <span class="count" id="viewCount"></span>
     </div>
+    <div class="tools">
+      <button id="searchBtn" aria-label="Поиск"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/></svg></button>
+      <button id="helpBtn" aria-label="Справка"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1 .9-1 1.7M12 17h.01"/></svg></button>
+    </div>
   </header>
 
   <main class="content" id="content">
@@ -38,11 +42,12 @@
     <section class="view" data-view="list">
       <div class="composer-wrap">
         <div class="composer">
-          <div class="composer-row">
-            <button class="plus" id="newTaskBtn" aria-label="Новая задача">+</button>
-            <input id="cmd" type="text" placeholder="сделать дз до пятницы"
-                   autocomplete="off" spellcheck="false" enterkeyhint="done">
-          </div>
+          <form class="composer-row" id="cmdForm">
+            <button type="button" class="plus" id="newTaskBtn" aria-label="Как создать задачу">+</button>
+            <input id="cmd" type="text" placeholder="(тест) дз до пятницы"
+                   autocomplete="off" spellcheck="false" enterkeyhint="send">
+            <button type="submit" class="plus" aria-label="Добавить">↑</button>
+          </form>
           <div class="gloss" id="gloss">
             <dl class="gloss-list" id="glossList"></dl>
             <div class="gloss-res" id="glossRes"></div>
@@ -50,7 +55,7 @@
           </div>
         </div>
       </div>
-      <input id="search" class="in" type="search" placeholder="Поиск по задачам и архиву">
+      <input id="search" class="in search" type="search" placeholder="Поиск по задачам и архиву" hidden>
       <div class="chips" id="viewChips"><button class="chip" data-v="today">Сегодня</button><button class="chip" data-v="week">Неделя</button><button class="chip on" data-v="all">Все</button></div>
       <div id="taskList"></div>
     </section>
