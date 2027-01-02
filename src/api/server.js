@@ -48,7 +48,7 @@ const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=
   webmanifest: 'application/manifest+json; charset=utf-8', png: 'image/png' };
 
 export function createServer({ store, chat, token, allowed = [], webappUrl = '', ai = null, botName = () => '' }) {
-  const app = Fastify({ bodyLimit: 16384 });
+  const app = Fastify({ bodyLimit: 16384, trustProxy: 'loopback' });
   const auth = createAuth(store);
   const bearer = (req) => (req.headers.authorization ?? '').match(/^Bearer (.+)$/)?.[1];
 
@@ -58,7 +58,8 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
   }
 
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/')) return;
+    const route = req.routeOptions.url ?? '';
+    if (!route.startsWith('/api/') || route.startsWith('/api/auth/')) return;
     const uid = bearer(req) ? auth.verify(bearer(req))
       : verifyInitData((req.headers.authorization ?? '').replace(/^tma /, ''), token, store.now());
     if (!uid || (allowed.length && !allowed.includes(uid))) return reply.code(401).send({ error: 'Нет доступа' });
@@ -86,14 +87,18 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
     return t;
   };
 
-  app.post('/api/auth/start', () => {
-    const login = auth.start();
-    if (!login) fail(429, 'Слишком много попыток, подождите 5 минут');
-    return { ...login, link: `https://t.me/${botName()}?start=login_${login.code}` };
-  });
-  app.post('/api/auth/poll', (req) => {
-    const res = auth.poll(z.object({ secret: z.string().max(100) }).parse(req.body).secret);
-    return res;
+  // не больше 10 попыток в минуту с адреса и 200 всего
+  let tries = { at: 0, all: 0, ip: new Map() };
+  app.get('/api/auth/bot', () => ({ link: `https://t.me/${botName()}?start=login` }));
+  app.post('/api/auth/code', (req) => {
+    if (store.now() - tries.at > 60000) tries = { at: store.now(), all: 0, ip: new Map() };
+    const n = (tries.ip.get(req.ip) ?? 0) + 1;
+    tries.ip.set(req.ip, n);
+    if (n > 10 || ++tries.all > 200) fail(429, 'Слишком много попыток, подождите минуту');
+    const code = z.object({ code: z.string().max(20) }).parse(req.body).code.replace(/[\s-]/g, '').toUpperCase();
+    const token = auth.login(code);
+    if (!token) fail(400, 'Код неверный или устарел');
+    return { token };
   });
   app.post('/api/auth/logout', (req) => {
     if (bearer(req)) auth.logout(bearer(req));
@@ -189,18 +194,20 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
   app.post('/api/tasks/:id/restore', async (req) => {
     const t = store.get(req.uid, id.parse(req.params.id));
     if (t?.status !== 'done') fail(404, 'Задача не найдена');
-    store.update(req.uid, [t.id], { status: 'active', done_at: null });
+    store.rewrite(req.uid, t.id, { status: 'active', done_at: null });
     await sync(req.uid);
     return {};
   });
   app.post('/api/tasks/:id/purge', async (req) => {
     const t = store.get(req.uid, id.parse(req.params.id));
     if (t?.status !== 'done') fail(404, 'Задача не найдена');
-    store.update(req.uid, [t.id], { status: 'deleted' });
+    store.rewrite(req.uid, t.id, { status: 'deleted' });
     return {};
   });
   app.post('/api/review', async (req) => {
     if (!ai || !store.user(req.uid).settings.ai) fail(400, 'ИИ выключен в настройках или на сервере');
+    const wait = ai.limit?.(req.uid);
+    if (wait) fail(429, wait);
     const text = await ai.review(statsView(store, req.uid));
     if (!text) fail(502, 'ИИ не смог ответить');
     return { text };
@@ -210,6 +217,8 @@ export function createServer({ store, chat, token, allowed = [], webappUrl = '',
     const u = store.user(req.uid);
     if (!ai || !u.settings.ai) fail(400, 'ИИ выключен в настройках или на сервере');
     const t = current(req, b.version);
+    const wait = ai.limit?.(req.uid);
+    if (wait) fail(429, wait);
     const res = b.op === 'prio' ? await ai.priority(t.title) : b.op === 'split' ? await ai.split(t.title) : await ai.due(t.title, u.tz);
     if (!res) fail(502, 'ИИ не смог ответить');
     if (b.op === 'due') return { due: res };

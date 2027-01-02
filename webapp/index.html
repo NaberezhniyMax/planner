@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#E9EDEE">
+<meta name="theme-color" content="#17212B">
 <title>Планировщик</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
@@ -15,10 +15,9 @@
 <script>
 (function(){
   try{
-    var pref = localStorage.getItem('planner-theme') || 'auto';
-    var dark = pref === 'dark' || (pref === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  }catch(e){ document.documentElement.dataset.theme = 'light'; }
+    var pref = localStorage.getItem('planner-theme') || 'dark';
+    document.documentElement.dataset.theme = pref !== 'auto' ? pref : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }catch(e){ document.documentElement.dataset.theme = 'dark'; }
 })();
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -110,10 +109,11 @@
     <!-- ── НАСТРОЙКИ ────────────────────────── -->
     <section class="view" data-view="settings" hidden>
       <div class="theme-block">
-        <p class="label">тема</p>
+        <p class="label">цветовая схема</p>
         <div class="seg" role="radiogroup" aria-label="Тема оформления" id="themeSeg">
           <button type="button" role="radio" aria-checked="false" data-theme-opt="light">Светлая</button>
           <button type="button" role="radio" aria-checked="false" data-theme-opt="dark">Тёмная</button>
+          <button type="button" role="radio" aria-checked="false" data-theme-opt="graphite">Графит</button>
           <button type="button" role="radio" aria-checked="false" data-theme-opt="auto">Система</button>
         </div>
       </div>
@@ -138,6 +138,8 @@
   <div class="mainbtn-wrap" id="mainbtnWrap" hidden>
     <button class="mainbtn" id="mainbtn">Сохранить</button>
   </div>
+
+  <div class="fab-wrap" id="fabWrap"><button type="button" class="fab" id="fab" aria-label="Новая задача">+</button></div>
 
   <nav class="tabbar" id="tabbar">
     <button class="tab" data-nav="list" aria-current="page">
@@ -171,13 +173,12 @@
 <div class="login" id="login" hidden>
   <img src="icons/icon-192.png" alt="" width="96" height="96">
   <h1>Планировщик</h1>
-  <p id="loginText">Войдите через Telegram, чтобы увидеть свои задачи.</p>
-  <button class="btn primary" id="loginBtn">Войти через Telegram</button>
-  <div id="loginWait" hidden>
-    <p class="login-code" id="loginCode"></p>
-    <a class="btn primary" id="loginLink" target="_blank" rel="noopener">Открыть бота</a>
-    <p>Подтвердите вход в боте, сверив код, и вернитесь сюда.</p>
-  </div>
+  <p id="loginText">Получите код в боте и введите его здесь.</p>
+  <a class="btn primary" id="loginLink" target="_blank" rel="noopener">Получить код в боте</a>
+  <form id="loginForm">
+    <input class="in" id="loginCode" placeholder="Код из бота" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="12" required>
+    <button class="btn">Войти</button>
+  </form>
   <button class="btn" id="installBtn" hidden>Установить приложение</button>
   <p class="login-hint" id="iosHint" hidden>iPhone и iPad: в Safari нажмите «Поделиться», затем «На экран Домой». Вход выполните уже из установленного приложения.</p>
 </div>

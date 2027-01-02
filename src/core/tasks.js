@@ -138,7 +138,7 @@ export function createStore(db, masterKey, now = Date.now) {
   });
 
   return {
-    db, now, user, get, active, doneSince, create, update, complete, undo, snapshot,
+    db, now, user, get, active, rewrite: write, doneSince, create, update, complete, undo, snapshot,
     reminders, addReminder, toggleReminder,
     remove: (uid, ids) => update(uid, ids, { status: 'deleted' }),
     setUser(uid, { tz, settings, ui }) {

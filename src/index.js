@@ -20,7 +20,7 @@ await bot.api.setMyCommands([
   { command: 'tasks', description: 'Список вниз' }, { command: 'today', description: 'Сегодня' },
   { command: 'ai', description: 'Функции ИИ' }, { command: 'next', description: 'Самое важное сейчас' }, { command: 'stats', description: 'Итоги недели' },
   { command: 'week', description: 'Неделя' }, { command: 'menu', description: 'Меню' },
-  { command: 'undo', description: 'Отменить действие' }, { command: 'help', description: 'Помощь' }, { command: 'archive', description: 'Архив' }, { command: 'app', description: 'Приложение' }, { command: 'logout', description: 'Выйти из приложения' },
+  { command: 'undo', description: 'Отменить действие' }, { command: 'help', description: 'Помощь' }, { command: 'archive', description: 'Архив' }, { command: 'app', description: 'Приложение' }, { command: 'login', description: 'Код для входа' }, { command: 'logout', description: 'Выйти из приложения' },
 ]);
 scheduler.start();
 const save = () => { try { backup(db, cfg.masterKey, process.env.BACKUP_DIR || './backups'); } catch (e) { console.error('backup:', e.message); } };

@@ -104,6 +104,7 @@ export function renderList({ tasks, done = [], now, settings }) {
     last.blocks.push(`<blockquote expandable><b>Выполнено сегодня: ${done.length}</b>\n${done.slice(-5).map((t) => `<s>${esc(cut(t.title, 60))}</s>`).join('\n')}</blockquote>`);
   }
   if (!items.length) out[0].blocks.push('Задач нет.');
+  last.blocks.push(`<code>${settings.plain ? '' : '+ '}8 сделать дз пт</code>`);
   return {
     order: items.map((x) => x.id),
     parts: out.map((p) => ({

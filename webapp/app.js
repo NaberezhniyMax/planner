@@ -70,7 +70,7 @@ function fromWall(d){
 }
 function nowTz(){ return toWall(Date.now()); }
 
-const TOKEN_KEY = 'planner-token', LOGIN_KEY = 'planner-login';
+const TOKEN_KEY = 'planner-token';
 const store = {
   get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
   set(k, v){ try{ v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); }catch(e){} }
@@ -119,10 +119,10 @@ const THEME_KEY = 'planner-theme';
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
 
 function themePref(){
-  try{ return localStorage.getItem(THEME_KEY) || 'auto'; }catch(e){ return 'auto'; }
+  try{ return localStorage.getItem(THEME_KEY) || 'dark'; }catch(e){ return 'dark'; }
 }
 function resolveTheme(pref){
-  return (pref === 'dark' || pref === 'light') ? pref : ((inTg ? tg.colorScheme === 'dark' : mqDark.matches) ? 'dark' : 'light');
+  return pref !== 'auto' ? pref : ((inTg ? tg.colorScheme === 'dark' : mqDark.matches) ? 'dark' : 'light');
 }
 function applyTheme(pref, persist = true){
   if(persist) try{ localStorage.setItem(THEME_KEY, pref); }catch(e){}
@@ -134,7 +134,10 @@ function applyTheme(pref, persist = true){
     else document.documentElement.style.removeProperty(css);
   }
   const meta = document.querySelector('meta[name="theme-color"]');
-  if(meta) meta.setAttribute('content', resolved === 'dark' ? '#14191C' : '#E9EDEE');
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
+  if(meta) meta.setAttribute('content', bg);
+  // шапка и низ Telegram в цвет приложения
+  for(const fn of ['setHeaderColor','setBackgroundColor','setBottomBarColor']) try{ tg?.[fn]?.(bg); }catch(e){}
   $$('#themeSeg button').forEach(b =>
     b.setAttribute('aria-checked', String(b.dataset.themeOpt === pref)));
 }
@@ -527,9 +530,9 @@ async function change(t, request){
 }
 
 async function runAi(t, el){
+  const op = el.dataset.ai, before = el.textContent;
   el.disabled = true;
   el.textContent = 'Думаю...';
-  const op = el.dataset.ai;
   await change(t, async () => {
     const r = await api(`tasks/${t.id}/ai`, 'POST', { version: t.version, op });
     if(!r.due) return;
@@ -543,6 +546,7 @@ async function runAi(t, el){
     });
     if(ok) await api(`tasks/${t.id}`, 'PATCH', { version: t.version, dueAt: r.due, hasTime: true });
   });
+  if(el.textContent === 'Думаю...'){ el.disabled = false; el.textContent = before; } // отказ или лимит
 }
 
 function bestTask(active, now){
@@ -749,7 +753,56 @@ function openSheet(t, mode = 'main'){
     $('#app').classList.add('modal-open');
   }
 }
-sheet.addEventListener('close', () => $('#app').classList.remove('modal-open'));
+sheet.addEventListener('close', () => { $('#app').classList.remove('modal-open'); document.body.append($('#toast')); });
+
+/* шторку можно стянуть вниз за ползунок или заголовок */
+let drag = null;
+sheet.addEventListener('pointerdown', e => {
+  if(!e.target.closest('.sheet-handle,.sheet-head,.sheet-title')) return;
+  drag = { y: e.clientY, dy: 0 };
+  sheet.setPointerCapture(e.pointerId);
+});
+sheet.addEventListener('pointermove', e => {
+  if(!drag) return;
+  drag.dy = Math.max(0, e.clientY - drag.y);
+  sheet.style.transform = `translateY(${drag.dy}px)`;
+});
+const endDrag = e => {
+  if(!drag) return;
+  if(e.type === 'pointerup' && drag.dy > 80) sheet.close();
+  drag = null;
+  sheet.style.transform = '';
+};
+sheet.addEventListener('pointerup', endDrag);
+sheet.addEventListener('pointercancel', endDrag);
+/* пока шторка открыта, Telegram не должен сворачивать приложение свайпом */
+new MutationObserver(() => sheet.open ? tg?.disableVerticalSwipes?.() : tg?.enableVerticalSwipes?.())
+  .observe(sheet, { attributes: true, attributeFilter: ['open'] });
+
+/* ───────── плюсик снизу ───────── */
+$('#fab').addEventListener('click', () => {
+  openSheetWith(`<div class="sheet-title">Новая задача</div>
+    <form id="quickForm"><input class="in" id="quick" placeholder="дз до пятницы" autocomplete="off" enterkeyhint="send" maxlength="1000" required><button class="btn ok">Добавить</button></form>
+    <button class="btn" data-form="1" style="width:100%;margin-top:6px">Полная форма</button>`);
+  $('#quick').focus();
+  $('#quickForm').onsubmit = async e => {
+    e.preventDefault();
+    const text = $('#quick').value.trim();
+    if(text && await act(() => api('tasks', 'POST', { text }), 'Записано')) sheet.close();
+  };
+});
+/* поднимаем шторку над клавиатурой */
+window.visualViewport?.addEventListener('resize', () => {
+  sheet.style.marginBottom = Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop) + 'px';
+});
+let lastTop = 0;
+$('#content').addEventListener('scroll', e => {
+  const c = e.currentTarget;
+  const top = Math.min(c.scrollTop, c.scrollHeight - c.clientHeight); // без отскока iOS
+  if(top > 8 && Math.abs(top - lastTop) < 8) return;
+  $('#fab').classList.toggle('off', top > 8 && top > lastTop);
+  lastTop = top;
+}, { passive: true });
 
 sheet.addEventListener('click', e => {
   const ctl = e.target.closest('[data-step],[data-del],[data-addstep],[data-ai],[data-rename],[data-restore],[data-review],[data-form],[data-purge]');
@@ -1142,7 +1195,7 @@ const FAQ = [
   ['Функции ИИ', 'Включите ИИ в настройках. В карточке задачи: приоритет, шаги, срок. В статистике: обзор недели. Текст уходит в Gemini.'],
   ['Шаги задачи', 'В карточке: + добавить, ✎ переименовать, × удалить, нажатие на шаг отмечает его.'],
   ['Команды', '/3 done, /3 del, /3 p 8, /3 до пт, /3 text ..., /3 rem 1ч, /1,4 done, /undo, /today, /week, /next, /stats.'],
-  ['Как добавить на экран «Домой»?', 'Откройте адрес приложения в обычном браузере, не внутри Telegram: ' + esc(location.origin + location.pathname) + '<br><br><b>Android (Chrome):</b> меню ⋮, затем «Установить приложение» или «Добавить на главный экран».<br><br><b>iPhone, iPad (Safari):</b> кнопка «Поделиться», затем «На экран Домой» и «Добавить».<br><br>После установки откройте значок и нажмите «Войти через Telegram».'],
+  ['Как добавить на экран «Домой»?', 'Откройте адрес приложения в обычном браузере, не внутри Telegram: ' + esc(location.origin + location.pathname) + '<br><br><b>Android (Chrome):</b> меню ⋮, затем «Установить приложение» или «Добавить на главный экран».<br><br><b>iPhone, iPad (Safari):</b> кнопка «Поделиться», затем «На экран Домой» и «Добавить».<br><br>После установки откройте значок получите в боте код (/login) и введите его.'],
   ['Архив', 'Хранит выполненное за 30 дней. Задачу можно вернуть или удалить.']
 ];
 function openHelp(create){
@@ -1330,6 +1383,7 @@ let toastTimer;
 function toast(text, undo){
   const el = $('#toast');
   const btn = $('#toastUndo');
+  if(sheet.open) sheet.append(el); // иначе тост скрыт под шторкой
   $('#toastText').textContent = text;
   if(undo){
     btn.hidden = false;
@@ -1362,6 +1416,8 @@ function go(view, opts = {}){
   $('#backBtn').hidden = !cfg.back;
   $('#tabbar').hidden = !cfg.tab;
   $('#mainbtnWrap').hidden = view !== 'task';
+  $('#fabWrap').hidden = view !== 'list';
+  $('#fab').classList.remove('off');
   $$('.tab').forEach(t => {
     if(t.dataset.nav === view) t.setAttribute('aria-current', 'page');
     else t.removeAttribute('aria-current');
@@ -1400,42 +1456,19 @@ if(inTg){
 }
 
 /* ───────────────────────── вход вне Telegram ───────────────────────── */
-let pollTimer;
 function showLogin(){
   $('#login').hidden = false;
   if(sheet.open) sheet.close();
-  const saved = JSON.parse(store.get(LOGIN_KEY) || 'null');
-  if(saved) waitLogin(saved);
+  api('auth/bot').then(r => { $('#loginLink').href = r.link; }).catch(() => {});
 }
-function waitLogin(login){
-  clearTimeout(pollTimer);
-  $('#loginBtn').hidden = true;
-  $('#loginWait').hidden = false;
-  $('#loginCode').textContent = login.code.slice(0, 4) + '-' + login.code.slice(4);
-  $('#loginLink').href = login.link;
-  const poll = async () => {
-    clearTimeout(pollTimer);
-    const res = await api('auth/poll', 'POST', { secret: login.secret }).catch(() => ({}));
-    if(res.token){ store.set(TOKEN_KEY, res.token); store.set(LOGIN_KEY, null); location.reload(); return; }
-    if(res.expired){
-      store.set(LOGIN_KEY, null);
-      $('#loginBtn').hidden = false; $('#loginWait').hidden = true;
-      $('#loginText').textContent = 'Код устарел или вход отменен. Попробуйте еще раз.';
-      return;
-    }
-    pollTimer = setTimeout(poll, 2000);
-  };
-  waitLogin.poll = poll;
-  pollTimer = setTimeout(poll, 2000);
-}
-$('#loginBtn').addEventListener('click', async () => {
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
   try{
-    const login = await api('auth/start', 'POST', {});
-    store.set(LOGIN_KEY, JSON.stringify(login));
-    waitLogin(login);
-  }catch(e){ $('#loginText').textContent = e.message; }
+    const { token } = await api('auth/code', 'POST', { code: $('#loginCode').value });
+    store.set(TOKEN_KEY, token);
+    location.reload();
+  }catch(err){ $('#loginText').textContent = err.message; }
 });
-document.addEventListener('visibilitychange', () => { if(!document.hidden && !$('#login').hidden && !$('#loginWait').hidden) waitLogin.poll(); });
 
 /* ───────────────────────── установка (PWA) ───────────────────────── */
 if(!inTg){

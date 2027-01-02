@@ -7,28 +7,22 @@ const SESSION = 90 * 86400000;
 
 export function createAuth(store) {
   const q = (sql) => store.db.prepare(sql);
-  const pending = (code) => !!q('SELECT 1 FROM logins WHERE code=? AND user_id IS NULL AND expires_at>?').get(code, store.now());
   return {
-    pending,
-    start() {
-      q('DELETE FROM logins WHERE expires_at<=?').run(store.now());
-      if (q('SELECT COUNT(*) c FROM logins').get().c >= 500) return null;
+    // код получает только сам пользователь в своем чате, в базе лежит хеш
+    issue(uid) {
+      q('DELETE FROM logins WHERE expires_at<=? OR user_id=?').run(store.now(), uid);
       const code = randomBytes(4).toString('hex').toUpperCase();
-      const secret = randomBytes(32).toString('base64url');
-      q('INSERT INTO logins VALUES(?,?,NULL,?)').run(code, sha(secret), store.now() + TTL);
-      return { code, secret };
+      q('INSERT INTO logins VALUES(?,?,?,?)').run(sha(code), randomBytes(16).toString('hex'), uid, store.now() + TTL);
+      return code;
     },
-    approve: (code, uid) => q('UPDATE logins SET user_id=? WHERE code=? AND user_id IS NULL AND expires_at>?').run(uid, code, store.now()).changes > 0,
-    deny: (code) => q('DELETE FROM logins WHERE code=? AND user_id IS NULL').run(code).changes > 0,
-    // токен выдается один раз
-    poll(secret) {
-      const row = q('SELECT * FROM logins WHERE secret_hash=? AND expires_at>?').get(sha(secret), store.now());
-      if (!row) return { expired: true };
-      if (!row.user_id) return {};
+    // код одноразовый
+    login(code) {
+      const row = q('SELECT user_id FROM logins WHERE code=? AND expires_at>?').get(sha(code), store.now());
+      if (!row) return null;
+      q('DELETE FROM logins WHERE code=?').run(sha(code));
       const token = randomBytes(32).toString('base64url');
-      q('DELETE FROM logins WHERE code=?').run(row.code);
       q('INSERT INTO sessions VALUES(?,?,?)').run(sha(token), row.user_id, store.now() + SESSION);
-      return { token };
+      return token;
     },
     verify(token) {
       const row = q('SELECT user_id, expires_at FROM sessions WHERE token_hash=?').get(sha(token));

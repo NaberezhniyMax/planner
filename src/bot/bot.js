@@ -93,6 +93,8 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
       const list = store.active(uid).slice(0, 20);
       return aiNote(uid, `${AI_OPS[op]}: выберите задачу`, [...list.map((t) => [btn(cut(t.title, 40), `a:${op}:${t.id}`)]), [btn('Закрыть', 'm:close')]]);
     }
+    const wait = ai.limit?.(uid);
+    if (wait) return aiNote(uid, wait);
     // не ждем: ответ ИИ не должен задерживать остальные обновления
     runAi(uid, op, +id).catch((e) => console.error('ai:', e.message));
   });
@@ -140,7 +142,7 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
       const year = far ? ` (${DateTime.fromMillis(p.dueAt, { zone: now.zone }).year} год)` : '';
       const kb = [[btn('Напомнить за...', `t:${id}:rem`), btn('Изменить', `t:${id}:edit`), btn('Отменить', `t:${id}:cancel`)]];
       if (p.past) kb.unshift([btn('Срок уже прошел: перенести на завтра', `t:${id}:mv:tom`)]);
-      if (p.confidence < 1 && aiOn(uid)) {
+      if (p.confidence < 1 && aiOn(uid) && !ai.limit?.(uid)) {
         // не ждем: бот обрабатывает обновления по одному
         ai.due(p.title, now.zoneName).then((due) => due && chat.temp(uid,
           `ИИ предлагает срок: <b>${DateTime.fromMillis(due, { zone: now.zone }).toFormat('dd.MM.yyyy HH:mm')}</b>`,
@@ -273,14 +275,6 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
     await chat.sync(uid);
   });
 
-  bot.callbackQuery(/^lg:([yn]):([A-F0-9]{8})$/, async (ctx) => {
-    const uid = ctx.from.id;
-    const [, answer, code] = ctx.match;
-    const ok = answer === 'y' ? auth.approve(code, uid) : auth.deny(code);
-    await toast(ctx, !ok ? 'Код устарел' : answer === 'y' ? 'Готово, вернитесь в приложение' : 'Вход отменен');
-    await chat.drop(uid, ctx.callbackQuery.message.message_id);
-  });
-
   bot.callbackQuery(/^u:(\d+)$/, async (ctx) => {
     const ok = store.undo(ctx.from.id, +ctx.match[1]);
     await toast(ctx, ok ? 'Отменено' : 'Уже нельзя отменить');
@@ -402,6 +396,8 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
   bot.on('message:voice', async (ctx) => {
     const uid = ctx.from.id;
     if (!aiOn(uid) || ctx.message.voice.duration > 120) return chat.bump(uid);
+    const wait = ai.limit?.(uid);
+    if (wait) { await chat.temp(uid, wait, null, 15); return chat.bump(uid); }
     let text = null;
     try {
       const file = await ctx.getFile();
@@ -421,11 +417,9 @@ export function createBot({ token, store, allowed = [], webappUrl = '', ai = nul
 
     const cmd = text.match(/^\/([a-z]+)(?:@\w+)?/)?.[1];
     if (cmd) {
-      const login = text.match(/^\/start(?:@\w+)?\s+login_([A-F0-9]{8})$/)?.[1];
-      if (login) {
-        if (!auth.pending(login)) await chat.temp(uid, 'Ссылка входа устарела, начните вход в приложении заново', null, 15);
-        else await chat.temp(uid, `<b>Вход в приложение</b>\nКод: <code>${login.slice(0, 4)}-${login.slice(4)}</code>\n\nПодтверждайте, только если вы сами нажали «Войти» и видите этот код на своем экране. Иначе чужое устройство получит доступ к вашим задачам.`,
-          [[btn('Это я, войти', `lg:y:${login}`, 'success'), btn('Отмена', `lg:n:${login}`, 'danger')]], 300);
+      if (cmd === 'login' || /^\/start(?:@\w+)?\s+login$/.test(text)) {
+        const code = auth.issue(uid);
+        await chat.temp(uid, `<b>Код входа:</b> <code>${code.slice(0, 4)}-${code.slice(4)}</code>\nВведите его в приложении, действует 5 минут и один раз.\n\nНикому не передавайте: с этим кодом откроются ваши задачи.`, [[btn('Закрыть', 'm:close')]], 300);
         return consume(ctx);
       }
       if (cmd === 'logout') {

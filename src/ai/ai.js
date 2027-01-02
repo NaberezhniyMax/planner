@@ -11,6 +11,20 @@ export function createAi(env, { fetch = globalThis.fetch, now = Date.now } = {})
   const model = env.GEMINI_MODEL || 'gemini-flash-latest';
   const timeout = Number(env.AI_TIMEOUT_MS) || 8000;
 
+  const gap = (Number(env.AI_MIN_INTERVAL_SEC) || 10) * 1000;
+  const perHour = Number(env.AI_PER_HOUR) || 20;
+  const used = new Map();
+  // null: запрос разрешен и учтен, иначе текст отказа
+  function limit(uid) {
+    const t = now();
+    const list = (used.get(uid) ?? []).filter((x) => x > t - 3600000);
+    used.set(uid, list);
+    if (list.length >= perHour) return `Лимит ИИ: ${perHour} в час. Повторите через ${Math.ceil((list[0] + 3600000 - t) / 60000)} мин`;
+    if (list.length && t - list.at(-1) < gap) return `Подождите ${Math.ceil((list.at(-1) + gap - t) / 1000)} с перед следующим запросом ИИ`;
+    list.push(t);
+    return null;
+  }
+
   // null: ни один ключ не сработал
   async function ask(system, parts, parse) {
     for (const k of keys.filter((x) => x.off <= now())) {
@@ -36,6 +50,7 @@ export function createAi(env, { fetch = globalThis.fetch, now = Date.now } = {})
   const user = (text) => [{ text }];
 
   return {
+    limit,
     async due(text, tz) {
       const nowText = DateTime.fromMillis(now(), { zone: tz }).setLocale('ru').toFormat('yyyy-MM-dd HH:mm, cccc');
       const r = await ask(`Сейчас ${nowText}. Найди срок задачи. Ответь только JSON {"due":"YYYY-MM-DD HH:MM"}.`, user(text), json(z.object({ due: z.string() })));

@@ -3,3 +3,5 @@ data/
 .env
 
 backups/
+HANDOFF.md
+Tz.md
